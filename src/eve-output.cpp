@@ -147,8 +147,9 @@ extern "C" {
 void EveSetOutput(EveChip* chip, uint32_t* framebuffer, uint32_t stridePixels, uint32_t widthCapacity,
                   uint32_t heightCapacity, int drawing)
 {
-    CatchUp(*chip);
     const int on = (drawing != 0 && framebuffer != nullptr) ? 1 : 0;
+    // The lines due are drawn before the switch (REG_TAG, the line costs, as drawing was),
+    // but into the new buffer: the host may have freed the old one already.
     if (framebuffer != chip->framebuffer || stridePixels != chip->stridePixels || widthCapacity != chip->widthCapacity ||
         heightCapacity != chip->heightCapacity || on != chip->drawing)
         ++chip->outputVersion; // kept lines live in the old buffer
@@ -156,7 +157,8 @@ void EveSetOutput(EveChip* chip, uint32_t* framebuffer, uint32_t stridePixels, u
     chip->stridePixels = stridePixels;
     chip->widthCapacity = widthCapacity;
     chip->heightCapacity = heightCapacity;
-    chip->drawing = (drawing != 0 && framebuffer != nullptr) ? 1 : 0;
+    CatchUp(*chip);
+    chip->drawing = on;
 }
 
 } // extern "C"
