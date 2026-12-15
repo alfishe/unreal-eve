@@ -1,0 +1,70 @@
+# Cross-platform / cross-compiler matrix. Every job builds the library with its warnings
+# as errors and runs the examples, the symbol check and the package check (ctest); also
+# under sanitizers, on 32-bit x86, with the plain C++ kernels and without the built-in
+# decoders.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-gcc,     os: ubuntu-latest,  cc: gcc,   cxx: g++ }
+          - { name: linux-clang,   os: ubuntu-latest,  cc: clang, cxx: clang++ }
+          - { name: macos-clang,   os: macos-latest,   cc: clang, cxx: clang++ }
+          - { name: windows-msvc,  os: windows-latest }
+          - { name: windows-mingw, os: windows-latest, generator: "MinGW Makefiles" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        shell: bash
+        run: |
+          args=(-S . -B build -DCMAKE_BUILD_TYPE=Release -DEVE_WARNINGS_AS_ERRORS=ON)
+          if [ -n "${{ matrix.generator }}" ]; then args+=(-G "${{ matrix.generator }}"); fi
+          if [ -n "${{ matrix.cxx }}" ]; then args+=(-DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}); fi
+          cmake "${args[@]}"
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+
+  variants:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: asan-ubsan
+            setup: ""
+            args: >-
+              -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+              "-DCMAKE_C_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+              "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+          - name: linux-32bit
+            setup: sudo apt-get update && sudo apt-get install -y gcc-multilib g++-multilib
+            args: -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32
+          - name: no-simd
+            setup: ""
+            args: -DCMAKE_BUILD_TYPE=Release -DEVE_SIMD=OFF
+          - name: external-decoders
+            setup: ""
+            args: >-
+              -DCMAKE_BUILD_TYPE=Release -DEVE_DECODER_INFLATE=EXTERNAL
+              -DEVE_DECODER_PNG=EXTERNAL -DEVE_DECODER_JPEG=EXTERNAL
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test
+        shell: bash
+        run: |
+          ${{ matrix.setup }}
+          eval "cmake -S . -B build -DEVE_WARNINGS_AS_ERRORS=ON ${{ matrix.args }}"
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure

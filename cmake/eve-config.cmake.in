@@ -1,0 +1,8 @@
+# unreal-eve - the package file find_package(eve) reads: the imported target eve::emu,
+# with the public compile definitions EVE_HAS_BUILTIN_INFLATE / _PNG / _JPEG of the
+# installed build.
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/eve-targets.cmake")
+
+check_required_components(eve)

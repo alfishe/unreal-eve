@@ -1,0 +1,201 @@
+# Using unreal-eve
+
+This page shows how to put the library into a host: the build, the chip's configuration, the bus, time, the picture, interrupts, decoders, the ROM image, snapshots and the inspection calls. [architecture.md](architecture.md) explains how it works inside; [examples.md](examples.md) walks through the example programs; the API itself is commented in [`include/eve/eve.h`](../include/eve/eve.h) and [`include/eve/decoders.h`](../include/eve/decoders.h).
+
+## 1. Add it to your build
+
+The library is plain CMake (3.16 or newer) and C++17; it compiles one C file (the vendored inflate), so the project enables C as well. Put it next to your sources, as a copy or a git submodule:
+
+```cmake
+add_subdirectory(3rdparty/unreal-eve)
+target_link_libraries(my_emulator PRIVATE eve::emu)
+```
+
+or fetch it at configure time:
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(unreal_eve GIT_REPOSITORY https://github.com/alfishe/unreal-eve.git GIT_TAG v0.1.0)
+FetchContent_MakeAvailable(unreal_eve)
+target_link_libraries(my_emulator PRIVATE eve::emu)
+```
+
+or install it once and find it as a package:
+
+```bash
+cmake -S unreal-eve -B build && cmake --build build
+cmake --install build --prefix /opt/unreal-eve
+```
+
+```cmake
+# with /opt/unreal-eve on CMAKE_PREFIX_PATH
+find_package(eve 0.1 REQUIRED)
+target_link_libraries(my_emulator PRIVATE eve::emu)
+```
+
+The target is `eve::emu` in all three cases. It is a static library; the public headers are `eve/eve.h` (which includes `eve/decoders.h` and `eve/version.h`). A C host links it with the C++ driver (in CMake: `set_target_properties(my_host PROPERTIES LINKER_LANGUAGE CXX)`), as [`cmake/package-check`](../cmake/package-check) does.
+
+### Options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `EVE_DECODER_INFLATE` | `BUILTIN` | zlib inflate for `CMD_INFLATE`: `BUILTIN` (vendored miniz `tinfl`) or `EXTERNAL` (the host passes one in `EveConfig.decoders`) |
+| `EVE_DECODER_PNG` | `BUILTIN` | PNG for `CMD_LOADIMAGE`: `BUILTIN` (vendored `stb_image`) or `EXTERNAL` |
+| `EVE_DECODER_JPEG` | `BUILTIN` | baseline JPEG for `CMD_LOADIMAGE` and M-JPEG video: `BUILTIN` (`stb_image`) or `EXTERNAL` |
+| `EVE_SIMD` | `ON` | NEON / SSE2 kernels; `OFF` builds the plain C++ fallback, with the same pictures byte for byte |
+| `EVE_WARNINGS_AS_ERRORS` | `OFF` | `-Werror` / `/WX` for the library's own sources |
+| `EVE_BUILD_EXAMPLES` | `ON` stand-alone, `OFF` as a subproject | the example programs; `ctest` runs them |
+| `EVE_INSTALL` | `ON` stand-alone, `OFF` as a subproject | install rules and the `eve` package files |
+
+The public compile definitions `EVE_HAS_BUILTIN_INFLATE`, `EVE_HAS_BUILTIN_PNG` and `EVE_HAS_BUILTIN_JPEG` (0 or 1) tell the host at compile time which decoders it must supply; `EveGetBuildInfo()` reports the same at run time.
+
+Nothing of the vendored decoders leaves the archive: their functions are renamed into the library's prefix or have internal linkage, so a host that links its own zlib or stb_image has no clashes. The `eve-check-symbols` target (and the `eve_symbols` test) checks with `nm` that the archive defines only `Eve*` and `EveLib::` symbols.
+
+## 2. Create a chip
+
+```c
+EveConfig config = {0};
+config.structSize = sizeof(config);     /* for later extension */
+config.model = EVE_MODEL_FT812;         /* the only model */
+config.externalClockHz = 8000000;       /* the crystal on the board */
+config.romImage = rom;                  /* the FT81x ROM, or NULL */
+config.romImageSize = romSize;
+config.decoders = NULL;                 /* NULL: the built-in decoders */
+EveChip* chip = EveCreate(&config);
+if (chip == NULL)
+    printf("%s\n", EveLastError());
+```
+
+`EveCreate` fails when a decoder kind is neither built in nor passed (see [§7](#7-decoders)) or the configuration is invalid; `EveLastError()` says why. `EveReset` is a power-on reset; `EveDestroy` frees the chip. Chips are independent: a host can run several, each from its own thread. One chip must not be called from two threads at once.
+
+The chip starts as the real one does: asleep, on the internal oscillator. Software wakes it with host commands ([§3](#3-the-bus)).
+
+## 3. The bus
+
+The chip has an SPI port and nothing else; the library sees it as chip select plus a byte exchange:
+
+```c
+EveSelect(chip, 1);                     /* CS_N low: a transaction starts */
+uint8_t miso = EveExchange(chip, mosi); /* one byte out, one byte in */
+EveSelect(chip, 0);                     /* CS_N high: it ends */
+```
+
+Every FT812 transaction works as on the hardware: host commands (three bytes: command, parameter, 0), memory writes (address with bits `10` on top, then data, auto-increment) and reads (address, one dummy byte, two with `REG_SPI_WIDTH` bit 2, then data), `REG_CMDB_WRITE` as a FIFO port, the `RAM_CMD` wrap. A typical boot, as in [`examples/common/host.h`](../examples/common/host.h):
+
+1. `CLKEXT`, `CLKSEL` (multiplier), `ACTIVE`;
+2. poll `REG_ID` until it reads `0x7C`, then `REG_CPURESET` until 0;
+3. the scan timing (`REG_HCYCLE` ... `REG_VSIZE`), a first display list, `REG_DLSWAP`;
+4. `REG_PCLK` last: the scan starts with it.
+
+Whether the host's emulated CPU drives the port bit by bit, byte by byte or through a DMA, it ends in these calls. Bus accesses take no chip time of their own: the host advances the chip ([§4](#4-time)) for the time its CPU spends.
+
+## 4. Time
+
+The chip runs on its system clock: the external (or internal) clock times the `CLKSEL` multiplier, 48 MHz with an 8 MHz crystal and multiplier 6. The host advances it explicitly:
+
+```c
+EveAdvance(chip, systemClocks);
+```
+
+Everything happens inside that call, in order: lines are drawn as the scan reaches them, frames end, display lists swap, the coprocessor runs its commands, audio timing advances, interrupts rise. Nothing happens between calls, so the host decides the granularity.
+
+**Keep the chip in step with the CPU.** Convert the CPU's time into system clocks with an exact ratio and carry the remainder, so nothing drifts over hours (example 06 has a `ClockBridge` for this):
+
+```text
+chip clocks = (cpu ticks × system clock Hz + remainder) / cpu Hz
+```
+
+Advance the chip to the CPU's present before every bus access; that is all the synchronisation the chip needs, since it only reacts to the bus and to time.
+
+**Skip ahead when waiting.** `EveClocksToNextEvent` returns the clocks until the next moment the chip changes something the host can see without the bus (an `INT_N` change, a frame end, a coprocessor step, a timer), or `UINT64_MAX` when nothing is scheduled. A host whose CPU waits for the interrupt can jump there in one call instead of stepping.
+
+**Clock changes.** `EveSystemClockHz` is 0 while the clock is stopped (sleep, standby, power down) and changes with `CLKSEL`; re-read it after host commands. `EveAdvance` does nothing while the clock is stopped. `EveTotalClocks` counts the clocks run since creation (it is not `REG_CLOCK`).
+
+## 5. The picture
+
+The host owns the frame buffer, ARGB8888:
+
+```c
+EveTiming t;
+EveGetTiming(chip, &t);                 /* hsize, vsize, pixel clock, frame period, ... */
+uint32_t* frame = calloc(t.hsize * t.vsize, 4);
+EveSetOutput(chip, frame, t.hsize /* stride */, t.hsize, t.vsize, 1 /* drawing */);
+```
+
+- Each visible line is written as the scan passes it, so the buffer always holds the latest lines of the current frame over the rest of the previous one, as a display would. `EveCompletedFrames` counts frames scanned out completely: present the buffer when it increases.
+- A mode larger than the capacity given is clipped. Call `EveSetOutput` again when software changes the mode (`EveGetTiming` reports the new size).
+- `drawing = 0` keeps all timing (frames, swaps, interrupts, line costs as far as they are known) and draws nothing: for a host that does not show the chip's picture at the moment, or runs faster than real time.
+- **Treat the buffer as read-only.** A line whose inputs did not change since the last frame is not drawn again: the library relies on the buffer still holding it. To draw over the picture, copy it first. A new buffer (or `drawing` switched) makes every line drawn again.
+
+`REG_ROTATE`, `REG_SWIZZLE` and `REG_CSPREAD` are applied when the line is written, so the buffer shows what the panel would.
+
+## 6. Interrupts
+
+`EveIntAsserted(chip)` is the `INT_N` pin: 1 while `REG_INT_EN` is set and a flag of `REG_INT_FLAGS` is enabled in `REG_INT_MASK`. Software clears the flags by reading `REG_INT_FLAGS` over the bus, as on the board. Poll the pin after `EveAdvance`, or use `EveClocksToNextEvent` to know the next moment it can change.
+
+## 7. Decoders
+
+`CMD_INFLATE`, `CMD_LOADIMAGE` and the video commands need a zlib inflater, a PNG decoder and a baseline JPEG decoder. The built-in ones are vendored miniz `tinfl` and `stb_image`. A host can replace any of them, or must supply one when the library was built with `EVE_DECODER_<kind>=EXTERNAL`:
+
+```c
+EveImageDecoder myPng = {MyProbe, MyDecode, myContext};
+EveDecoders decoders = {sizeof(EveDecoders)};
+decoders.png = &myPng;                  /* NULL fields: the built-in decoder */
+config.decoders = &decoders;
+```
+
+The library checks everything the chip checks (sizes, formats, limits) itself and decides the bitmap layout; a decoder only decodes. Image decoders get the whole file at once: `Probe` reads the header, `Decode` writes the pixels in the layout `Probe` reported. The inflater streams, since `CMD_INFLATE` data arrives in ring-sized pieces; if its state is a plain block of bytes (`stateIsPlain = 1`) it is saved in snapshots as is, otherwise the library keeps the consumed input and replays it after a restore. `EveBuiltinInflate()`, `EveBuiltinPng()` and `EveBuiltinJpeg()` return the built-ins (NULL when not compiled in), so a host can wrap them, as example 05 does.
+
+A host that never uses those commands but built without the decoders can pass stand-ins that refuse every stream (`EVE_DECODE_ERROR`): the coprocessor then faults on such a command as it does on invalid data. `examples/common/host.h` has them.
+
+## 8. The ROM image
+
+The FT81x ROM area `0x1E0000`–`0x2FFFFF` (1152 KB) holds the ROM fonts 16 to 34, the font table at `ROM_FONTROOT` and a few tables the coprocessor uses. The image is in [`rom/ft81x.rom`](../rom); the library does not embed it, the host loads it and passes it in `EveConfig.romImage`. Its contents belong to Bridgetek (the same image is contained in Bridgetek's own EVE emulator) and are not under the library's MIT license, see [rom/README.md](../rom/README.md). The library keeps the pointer, so the memory must outlive the chip. A shorter image is taken as the end of the area (`0x300000 - size` to `0x2FFFFF`).
+
+Without the image the chip runs normally, but ROM reads return 0 (except the font table pointer), so `CMD_TEXT`, `CMD_NUMBER`, a display list that draws ROM font glyphs and `CMD_GRADIENT` draw nothing. Example 04 loads `rom/ft81x.rom` (or the file `$EVE_ROM_PATH` names).
+
+## 9. Snapshots
+
+The chip's state is two parts:
+
+- the **control state**, a fixed-size block (`EveStateSize`, fixed for the chip's lifetime): `EveSaveState(chip, buffer)` / `EveLoadState(chip, buffer, size)`;
+- **seven memory regions** the host reads and writes in place: `EveRegionCount`, `EveGetRegion(chip, i, &region)` gives each one's name (`RAM_G`, `DL0`, `DL1`, `REG`, `CMD`, `SPECIAL`, `INFLIGHT`), base, size and dirty bits.
+
+To save: `EveSaveState` and copy every region. To restore: copy every region back, call `EveMemoryRestored`, then `EveLoadState`; it returns 0 on success and refuses a block of another version or chip (see `EveLastError`).
+
+**Incremental snapshots.** Each region has one dirty bit per 4 KB page, set by every write into it, from the host or the coprocessor. `EveClearDirty` clears them; a host that saves often copies only the dirty pages since the last save.
+
+**Operations in flight.** The control state includes the coprocessor's position inside the command it is running; `INFLIGHT` holds what a long operation needs (an image file being collected, the inflater's state or input). A snapshot taken anywhere - in the middle of an inflate, an image, a video frame, a display list line - resumes exactly.
+
+The frame buffer is the host's and is not part of the state; after a restore the next frame is drawn completely.
+
+**Where a snapshot loads.** The control state is the library's own structure, saved as it lies in memory. It loads into the same library version built for the same kind of platform (byte order, 32 or 64 bit, compiler ABI); a block from another version or model is refused. Keep snapshots together with the build that made them.
+
+## 10. Inspection
+
+These calls never change the chip:
+
+| Call | Gives |
+|---|---|
+| `EvePeek(chip, address)` | a byte of memory or a register, without side effects (no clear-on-read) |
+| `EveGetDisplayList(chip, active, words, max)` | the active or the pending display list |
+| `EveDisassemble(word, text, size)` | a display list word as text: `BEGIN(POINTS)`, `VERTEX2F(1280, 3840)` |
+| `EveGetCoprocessor(chip, &view)` | ring pointers, phase (idle, executing, waiting, fault, reset), the command in progress and its remaining cost, the fault reason, the matrix, font table, colors, media FIFO |
+| `EveGetLineCost(chip, line, &cost)` | a line's display list commands, fill clocks, total and budget |
+| `EveGetFrameMetrics(chip, &metrics, lineClocks, max)` | the last completed frame: worst line, total, lines over the warning threshold and over the budget, optionally every line's cost |
+| `EveFrameLinesPassed(chip)` | how far the scan is into the current frame |
+| `EveSetLineBudgetMargin(chip, percent)` | the warning threshold, a percentage below the budget (host setting, not chip state) |
+| `EveProbePixel(chip, x, y, &source)` | which display list command last wrote a pixel, the primitive, bitmap handle and cell, the sampled address, tag and stencil |
+
+A line's budget is the clocks the chip has for it (`REG_HCYCLE` × `REG_PCLK`); a display list that needs more than that would tear or drop lines on the hardware, so a debugger can flag it before it is run on a board.
+
+## 11. Files
+
+| Path | What |
+|---|---|
+| `include/eve/` | the public API: `eve.h`, `decoders.h`, `version.h` |
+| `src/` | the library: one source per part (`eve-spi`, `eve-registers`, `eve-timing`, `eve-dl`, `eve-raster`, `eve-bitmap`, `eve-pixel`, `eve-output`, `eve-copro*`, `eve-audio`, `eve-state`, `eve-debug`, `eve-decoders`); `eve-tunables.h` holds every choice the documents leave open |
+| `vendor/` | the built-in decoders (miniz `tinfl`, `stb_image`) |
+| `rom/` | the FT81x ROM image (Bridgetek's, see its README) |
+| `cmake/` | the symbol check, the package files and the package test |
+| `examples/` | the example programs and the small host they share |

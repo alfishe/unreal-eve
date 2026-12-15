@@ -1,0 +1,140 @@
+# ---------------------------------------------------------------------------
+# Project
+# ---------------------------------------------------------------------------
+# Scratch experiments never belong in the repository.
+scratch/
+# Rendered audio from examples and experiments.
+*.wav
+*.flac
+*.raw
+*.pcm
+
+# ---------------------------------------------------------------------------
+# CMake / build trees
+# ---------------------------------------------------------------------------
+build*/
+out/
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+CMakeScripts/
+CMakeUserPresets.json
+cmake_install.cmake
+install_manifest.txt
+CTestTestfile.cmake
+Testing/
+_deps/
+compile_commands.json
+.ninja_deps
+.ninja_log
+build.ninja
+Makefile
+
+# ---------------------------------------------------------------------------
+# C / C++ compiler and linker outputs
+# ---------------------------------------------------------------------------
+*.o
+*.obj
+*.lo
+*.slo
+*.ko
+*.a
+*.lib
+*.la
+*.lai
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.out
+*.app
+*.pdb
+*.ilk
+*.exp
+*.idb
+*.gch
+*.pch
+*.ipch
+*.d
+*.dSYM/
+*.su
+*.gcno
+*.gcda
+*.gcov
+*.profraw
+*.profdata
+*.dwo
+*.tlog
+
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+.venv/
+venv/
+env/
+.python-version
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.coverage
+.coverage.*
+htmlcov/
+.ipynb_checkpoints/
+
+# ---------------------------------------------------------------------------
+# IDEs and editors
+# ---------------------------------------------------------------------------
+.vs/
+.vscode/
+!.vscode/extensions.json
+.idea/
+*.sln.docstates
+*.suo
+*.user
+*.userosscache
+*.VC.db
+*.VC.opendb
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+.cache/
+.clangd/
+*.swp
+*.swo
+*~
+\#*\#
+.\#*
+
+# ---------------------------------------------------------------------------
+# Operating systems
+# ---------------------------------------------------------------------------
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+.fseventsd
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk
+# Linux
+.directory
+.Trash-*
+.nfs*
+
+# Pictures written by the examples.
+*.bmp
+*.ppm
