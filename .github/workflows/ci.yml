@@ -63,8 +63,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build and test
         shell: bash
+        env:
+          CONFIGURE_ARGS: ${{ matrix.args }}
         run: |
           ${{ matrix.setup }}
-          eval "cmake -S . -B build -DEVE_WARNINGS_AS_ERRORS=ON ${{ matrix.args }}"
+          eval "cmake -S . -B build -DEVE_WARNINGS_AS_ERRORS=ON $CONFIGURE_ARGS"
           cmake --build build --parallel
           ctest --test-dir build --output-on-failure

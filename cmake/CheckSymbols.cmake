@@ -30,8 +30,10 @@ foreach(line ${lines})
         continue()
     endif()
     # The compiler's own companions, emitted as weak definitions: the helper for noexcept
-    # code (clang) and the reference to the C++ exception personality routine (ELF).
-    if(plain MATCHES "^_*clang_call_terminate$" OR name MATCHES "^DW\\.ref\\.__gxx_personality_v0$")
+    # code (clang), the reference to the C++ exception personality routine (ELF) and the
+    # helpers that load the program counter in 32-bit x86 position-independent code.
+    if(plain MATCHES "^_*clang_call_terminate$" OR name MATCHES "^DW\\.ref\\.__gxx_personality_v0$"
+       OR name MATCHES "^__(x86|i686)\\.get_pc_thunk\\.")
         continue()
     endif()
     # Inline functions and templates of the standard library instantiated for our types.

@@ -4,25 +4,15 @@
 
 The FT812 (Bridgetek / FTDI EVE) is a display controller with its own display list processor, a coprocessor with a command ring, 1 MB of graphics memory and an SPI host port. unreal-eve emulates it from that port inwards: the host machine talks to it byte by byte over SPI, advances its clock, watches its interrupt pin and gets the picture in a frame buffer it owns.
 
-It was written for the [Unreal-NG](https://github.com/alfishe/unreal-ng) ZX Spectrum emulator, where it is the TS-Conf VDAC2 card, and it knows nothing about that machine: it fits any emulator, test bench or tool that needs an FT812.
-
-**History.** This is the first third-party FT812 emulation that really works and is fast. It first appeared as part of the [Unreal-NG](https://github.com/alfishe/unreal-ng) emulator; FT812 emulation in other emulators came later, as a result of analysing this work.
+It is the first third-party FT812 emulation that really works and is fast. It first appeared in October 2026 (first commit 2026-10-02) as the TS-Conf VDAC2 card of the [Unreal-NG](https://github.com/alfishe/unreal-ng) ZX Spectrum emulator; FT812 emulation in other emulators came after that and most likely derives from this work. The library knows nothing about the Spectrum: it fits any emulator, test bench or tool that needs an FT812.
 
 Status: **v0.1.0**, first public release.
 
 ## What you get
 
-| | Why it matters | How |
-|---|---|---|
-| **Drawing in step with the beam** | Software that changes memory, registers or the display list while the picture is drawn looks as on the hardware | The display list runs line by line from live memory as each line comes due; a line's cost is counted against the clocks the chip has for it |
-| **Exact timing** | Programs that wait for frames, swaps, the coprocessor or interrupts run as on the board | Everything in system clocks: scan timing, frame and swap events, `INT_N`, the coprocessor, audio timing; `EveClocksToNextEvent` lets the host skip to the next event instead of polling |
-| **The whole graphics engine** | Pictures match the chip, not an approximation | Every FT81x display list command, antialiased points, lines and rectangles, edge strips, every FT812 bitmap format, NEAREST / BILINEAR, wrapping, palettes, the per-pixel pipeline (scissor, alpha test, stencil, blend, color mask, tag), all eight `REG_ROTATE` orientations, `REG_SWIZZLE`, `REG_CSPREAD` |
-| **The coprocessor** | SDK programs and games run unchanged | The command ring and `REG_CMDB_WRITE`, faults and recovery, memory commands, `CMD_INFLATE`, matrices, `CMD_TEXT` / `CMD_NUMBER` with the ROM fonts, `CMD_GRADIENT`, `CMD_LOADIMAGE` (PNG, JPEG), the media FIFO, `CMD_PLAYVIDEO` / `CMD_VIDEOFRAME` (M-JPEG AVI) |
-| **Snapshots** | Save states, rewind and replays that do not drift | A fixed-size control state plus seven memory regions with dirty-page bits for incremental saves; an operation in flight (a half-inflated stream, a half-decoded image) continues exactly after a restore |
-| **Same pixels everywhere** | Captures and tests compare byte for byte across machines | Integer pixel arithmetic, no fused multiply-add; the NEON / SSE2 kernels and the plain C++ fallback give identical pictures |
-| **Speed** | The chip costs a fraction of a host core | Fast paths for the common cases, each bit-exact with the general path; lines that did not change are not drawn again; one core draws a 1024 × 768 game about twenty times faster than the chip runs ([docs/performance.md](docs/performance.md)) |
-| **Debugger hooks** | See what the chip is doing | Side-effect-free reads, display list disassembly, coprocessor view, per-line cost and frame budget metrics, "which command drew this pixel" |
-| **Portable** | Builds where your emulator builds | C++17, a plain C API, no globals (one thread-local error string), no threads; zero warnings under GCC, Clang, Apple Clang, MSVC and MinGW |
+A fully controlled FT812: your emulator owns the clock, the SPI bus, the interrupt pin and the frame buffer. The chip advances only when you advance it, draws line by line in step with the beam, and saves and restores its whole state at any moment. No threads, no wall clock, no hidden timing.
+
+It is a small C++17 library with a plain C API that builds on Linux, macOS and Windows (GCC, Clang, MSVC, MinGW), and gives the same pixels on every one of them. It is fast: one core draws a 1024 × 768 game about twenty times faster than the real chip ([docs/performance.md](docs/performance.md)). The vendor's own emulator, by comparison, is a Windows-only DLL that runs on its own threads against the wall clock and cannot keep up with the real chip even on the newest and fastest processors.
 
 ## Quick start
 
