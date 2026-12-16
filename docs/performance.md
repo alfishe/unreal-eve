@@ -16,6 +16,33 @@ Release build, Apple M1 Ultra, measured on the code of this release. The games' 
 
 Every capture replays with every answer byte, every frame count and every picture equal across the NEON, SSE2 and plain C++ (`EVE_SIMD=OFF`) builds.
 
+## Against Bridgetek's emulator
+
+Still scenes frozen from the R-Type and Zuma captures were composed over and over by both
+emulators. This library drew every line of every frame on one thread, with no lines kept,
+so the figures below are its worst case. Bridgetek's `bt8xxemu.dll` 5.1.26, from the EVE
+Emulator package, draws on its own threads against the wall clock and never runs faster
+than the screen refresh, so 1.00x is the most it can show. It was made to redraw every
+frame. The setup was Windows 10 on an AMD Ryzen Threadripper PRO 3975WX (32 cores) with
+nothing else running, 1024 × 768 at 59.08 Hz.
+
+| Scene | unreal-eve, one thread | bt8xxemu, one graphics thread | bt8xxemu, multithreaded |
+|---|---|---|---|
+| R-Type play, frame 6000 | 2.13x real time | 1.00x | 1.00x |
+| R-Type play, frame 15000 | 2.05x | 1.00x | 1.00x |
+| Zuma play, frame 9000 | 5.97x | 1.00x | 1.00x |
+| Zuma play, frame 14000 | 3.27x | **0.97x** | 1.00x, using 2.2 cores |
+
+- **unreal-eve keeps two to six times real time in reserve on one core.** That is before
+  the unchanged lines are skipped, which in a running game is most of the screen.
+- **The DLL only just keeps up, even on a fast idle workstation.** With one graphics
+  thread it already falls behind on the heavier Zuma scene.
+- **On a server busy with other work the DLL fell to 0.4-0.7x real time.** That was a
+  44-core Xeon. unreal-eve stayed above real time there.
+- **Where the DLL finished drawing a frame, both pictures differ from the stored one by the
+  same number of pixels.** Now and then the DLL returns a frame caught in the middle of
+  drawing.
+
 ## Where the speed comes from
 
 The FT812 runs its display list again for every line, and so does the library ([architecture.md §3](architecture.md#3-drawing)). Doing that naively takes more than one host core for a 1024 × 768 game. The work saved, in the order it matters:
