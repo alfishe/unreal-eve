@@ -22,6 +22,8 @@ enum class CommandKind : uint8_t
     Matrix,    // eve-copro-matrix.cpp
     Text,      // eve-copro-text.cpp
     Media,     // eve-copro-media.cpp
+    Widget,    // eve-copro-widgets.cpp
+    Logo,      // eve-copro-logo.cpp
     NoEffect,  // touch related: completes without effect
     Hang,      // never completes (CMD_HAMMERAUX)
     HangInPlace // never completes, REG_CMD_READ stays on its code (CMD_EXECUTE)
@@ -66,6 +68,8 @@ constexpr CommandTable BuildCommandTable()
     set(kCmdMemset, 3, CommandKind::Memory);
     set(kCmdMemzero, 2, CommandKind::Memory);
     set(kCmdMemcpy, 3, CommandKind::Memory);
+    set(kCmdSnapshot, 1, CommandKind::Memory);
+    set(kCmdSnapshot2, 4, CommandKind::Memory);
     set(kCmdAppend, 2, CommandKind::Memory);
     set(kCmdInflate, 1, CommandKind::Memory);
     set(kCmdGetptr, 1, CommandKind::Memory);
@@ -98,6 +102,21 @@ constexpr CommandTable BuildCommandTable()
     set(kCmdRomfont, 2, CommandKind::Text);
     set(kCmdSetbitmap, 3, CommandKind::Text);
     set(kCmdGradient, 4, CommandKind::Text);
+    set(kCmdProgress, 4, CommandKind::Widget);
+    set(kCmdSlider, 4, CommandKind::Widget);
+    set(kCmdScrollbar, 4, CommandKind::Widget);
+    set(kCmdToggle, 3, CommandKind::Widget);
+    set(kCmdButton, 3, CommandKind::Widget);
+    set(kCmdKeys, 3, CommandKind::Widget);
+    set(kCmdDial, 3, CommandKind::Widget);
+    set(kCmdGauge, 4, CommandKind::Widget);
+    set(kCmdClock, 4, CommandKind::Widget);
+    set(kCmdSpinner, 2, CommandKind::Widget);
+    set(kCmdStop, 0, CommandKind::Core);
+    set(kCmdScreensaver, 0, CommandKind::Core);
+    set(kCmdLogo, 0, CommandKind::Logo);
+    set(kCmdSketch, 4, CommandKind::Core);
+    set(kCmdCsketch, 4, CommandKind::Core);
     set(kCmdMediafifo, 2, CommandKind::Media);
     set(kCmdLoadimage, 2, CommandKind::Media);
     set(kCmdPlayvideo, 1, CommandKind::Media);
@@ -121,9 +140,93 @@ uint32_t RingWrite(const EveChip& chip)
     return RegGet(chip, Reg::CmdWrite) & kRingPointerMask;
 }
 
+} // namespace
+
 void SetRingRead(EveChip& chip, uint32_t offset)
 {
-    RegSet(chip, Reg::CmdRead, offset & kRingPointerMask);
+    if (!chip.firmwareTiming)
+    {
+        RegSet(chip, Reg::CmdRead, offset & kRingPointerMask);
+        return;
+    }
+    // Firmware timing: REG_CMD_READ moves when the step is published.
+    chip.state.timing.read = offset & kRingPointerMask;
+    chip.state.timing.ahead = 1;
+}
+
+namespace
+{
+
+// INT_CMDEMPTY when the ring is drained; with firmware timing, at the publication.
+void CmdEmptyIfDrained(EveChip& chip)
+{
+    if (RingWordsAvailable(chip) == 0)
+        RaiseInterrupt(chip, kIntCmdEmpty);
+}
+
+void Publish(EveChip& chip)
+{
+    CoproTimingState& t = chip.state.timing;
+    FifoTimingState& f = chip.state.fifoTiming;
+    if (f.ahead)
+    {
+        RegSet(chip, Reg::MediafifoRead, f.read);
+        f.ahead = 0;
+    }
+    if (t.ahead && !f.holdRing)
+    {
+        RegSet(chip, Reg::CmdRead, (t.read - kRingWordBytes * f.ringLag) & kRamCmdMask);
+        t.ahead = f.ringLag != 0;
+        f.holdRing = f.ringLag != 0 && MediaFromFifo(chip); // the rest later
+        f.ringLag = 0;
+    }
+    CmdEmptyIfDrained(chip);
+}
+
+// Where the firmware moves REG_CMD_READ: after a display list word, at the end of a
+// command, and after each data word of the commands that read their data word by word.
+bool PublishPoint(const EveChip& chip, CoproStep step)
+{
+    const CoproState& c = chip.state.copro;
+    return step == CoproStep::DisplayListWord || c.command == 0 ||
+           (step == CoproStep::Body && FirmwarePublishesEachWord(c.command)) ||
+           (step == CoproStep::Start && VideoPublishesAtStart(chip));
+}
+
+constexpr uint64_t kNoStallClock = ~uint64_t{0}; // EveChip::stallClock: no wait to settle
+
+// Firmware timing, after a step: the clocks it charged, and the publication when the
+// firmware would move REG_CMD_READ.
+void AfterStep(EveChip& chip, CoproStep step, uint32_t command)
+{
+    CoproState& c = chip.state.copro;
+    CoproTimingState& t = chip.state.timing;
+    uint64_t charge = chip.charge;
+    const uint64_t after = chip.chargeAfter;
+    // `command`: the one the step belonged to (it may have completed in it)
+    if (t.stall != 0 && charge != 0 && command != 0)
+    {
+        bool known = false;
+        charge = ResumeCharge(chip, command, charge, known);
+        t.stall = 0;
+    }
+    if (c.command == 0)
+    {
+        t.stall = 0;
+        chip.resumeMark = kResumeNone;
+    }
+    const bool unpublished = chip.unpublished;
+    chip.charge = 0;
+    chip.chargeAfter = 0;
+    chip.unpublished = false;
+    if (step == CoproStep::Publish || c.phase == EVE_COPRO_FAULT || c.phase == EVE_COPRO_RESET)
+        return;
+    t.charged += charge;
+    if (unpublished || !PublishPoint(chip, step))
+        return;
+    c.step = CoproStep::Publish;
+    c.stall = t.charged;
+    t.charged = after;
 }
 
 uint32_t RingByteAt(const EveChip& chip, uint32_t offset)
@@ -132,6 +235,59 @@ uint32_t RingByteAt(const EveChip& chip, uint32_t offset)
 }
 
 // --- Core commands ----------------------------------------------------------------------
+
+// CMD_INTERRUPT: 0 raises INT_CMDFLAG at once; a delay arms the timer at REG_CLOCK plus
+// the delay in REG_FREQUENCY clocks (the host's statement of the clock), and the command
+// completes without waiting (firmware).
+void ArmInterrupt(EveChip& chip, uint32_t milliseconds)
+{
+    InterruptTimerState& timer = chip.state.timer;
+    if (milliseconds == 0)
+    {
+        RaiseInterrupt(chip, kIntCmdFlag);
+        timer.armed = 0;
+        return;
+    }
+    // The firmware's muldiv, signed 32-bit, wrong past 32 bits as the firmware's is.
+    const int32_t delay = FirmwareMulDivRun(static_cast<int32_t>(milliseconds), static_cast<int32_t>(RegGet(chip, Reg::Frequency)),
+                                            static_cast<int32_t>(kMillisecondsPerSecond))
+                              .value;
+    timer.target = RegReadValue(chip, RegisterInfo(chip, Reg::Clock)) + static_cast<uint32_t>(delay);
+    timer.armed = 1;
+}
+
+} // namespace
+
+// Clocks from now until the armed timer's target (0 once it is due).
+uint64_t TimerClocksLeft(const EveChip& chip)
+{
+    const uint32_t clock = RegReadValue(chip, RegisterInfo(chip, Reg::Clock));
+    const int32_t left = static_cast<int32_t>(chip.state.timer.target - clock);
+    return left > 0 ? static_cast<uint64_t>(left) : 0;
+}
+
+namespace
+{
+
+// The firmware's wait loops raise INT_CMDFLAG once the armed timer is due.
+void PollTimer(EveChip& chip)
+{
+    InterruptTimerState& timer = chip.state.timer;
+    if (timer.armed && TimerClocksLeft(chip) == 0)
+    {
+        timer.armed = 0;
+        RaiseInterrupt(chip, kIntCmdFlag);
+    }
+}
+
+// The firmware's wait loops (for ring data and, in CMD_DLSTART, for the swap) poll the
+// hooks and the interrupt timer.
+bool CoproWaiting(const EveChip& chip)
+{
+    const EveCoproPhase phase = chip.state.copro.phase;
+    return phase == EVE_COPRO_IDLE || phase == EVE_COPRO_WAITING_DATA ||
+           (phase == EVE_COPRO_WAITING_SWAP && chip.state.copro.command != kCmdLogo); // its loop polls nothing
+}
 
 bool SwapPending(const EveChip& chip)
 {
@@ -146,6 +302,17 @@ bool CoreBegin(EveChip& chip)
     case kCmdSwap:
         WriteRegister32(chip, Reg::Dlswap, 2);
         return true;
+    case kCmdStop:
+        chip.state.animation.kind = kAnimationNone;
+        return true;
+    case kCmdScreensaver:
+        chip.state.animation.kind = kAnimationScreensaver;
+        AnimationFrame(chip);
+        return true;
+    case kCmdSketch:
+    case kCmdCsketch:
+        StartSketch(chip); // drawing starts when the hook next runs, at idle
+        return true;
     case kCmdBgcolor:
         c.bgColor = c.params[0] & 0xFFFFFF;
         return true;
@@ -157,6 +324,10 @@ bool CoreBegin(EveChip& chip)
         return true;
     case kCmdColdstart:
         CoproDefaults(chip);
+        chip.state.animation.kind = kAnimationNone; // the firmware's cold start stops the hook too
+        SketchReset(chip);
+        chip.state.timer.armed = 0;
+        chip.state.timing.trackerReady = 0;
         return true;
     case kCmdSetbase:
         c.numberBase = c.params[0];
@@ -172,8 +343,11 @@ bool CoreBegin(EveChip& chip)
     case kCmdSetrotate:
         WriteRegister32(chip, Reg::Rotate, c.params[0]);
         return true;
+    case kCmdInterrupt:
+        ArmInterrupt(chip, c.params[0]);
+        return true;
     default:
-        return false; // DLSTART, INTERRUPT: planned steps
+        return false; // DLSTART: a planned step
     }
 }
 
@@ -190,12 +364,6 @@ StepPlan CorePlan(EveChip& chip)
             return NotReady();
         }
         return StepPlan{true, 0, 0};
-    case kCmdInterrupt:
-    {
-        // The delay is measured by the host's statement of the clock (REG_FREQUENCY).
-        const uint64_t frequency = RegGet(chip, Reg::Frequency);
-        return StepPlan{true, 0, c.params[0] * frequency / kMillisecondsPerSecond};
-    }
     default:
         return StepPlan{true, 0, 0};
     }
@@ -206,11 +374,10 @@ void CoreApply(EveChip& chip)
     CoproState& c = chip.state.copro;
     if (c.command == kCmdDlstart)
     {
+        PollTimer(chip); // its swap wait polls once even when no swap is pending
         RegSet(chip, Reg::CmdDl, 0);
         c.displayListFull = 0;
     }
-    else if (c.command == kCmdInterrupt)
-        RaiseInterrupt(chip, kIntCmdFlag);
     CompleteCommand(chip);
 }
 
@@ -230,6 +397,10 @@ bool BeginCommand(EveChip& chip)
         return TextBegin(chip);
     case CommandKind::Media:
         return MediaBegin(chip);
+    case CommandKind::Widget:
+        return WidgetBegin(chip);
+    case CommandKind::Logo:
+        return LogoBegin(chip);
     case CommandKind::NoEffect:
         return true;
     case CommandKind::Hang:
@@ -254,6 +425,10 @@ StepPlan PlanBody(EveChip& chip)
         return TextPlan(chip);
     case CommandKind::Media:
         return MediaPlan(chip);
+    case CommandKind::Widget:
+        return WidgetPlan(chip);
+    case CommandKind::Logo:
+        return LogoPlan(chip);
     case CommandKind::Hang:
     case CommandKind::HangInPlace:
         chip.state.copro.phase = EVE_COPRO_EXECUTING;
@@ -282,6 +457,12 @@ void ApplyBody(EveChip& chip, uint32_t units)
     case CommandKind::Media:
         MediaApply(chip, units);
         break;
+    case CommandKind::Widget:
+        WidgetApply(chip, units);
+        break;
+    case CommandKind::Logo:
+        LogoApply(chip);
+        break;
     default:
         CompleteCommand(chip);
         break;
@@ -300,6 +481,7 @@ StepPlan PlanNext(EveChip& chip)
     if (words == 0)
     {
         c.phase = EVE_COPRO_IDLE;
+        AnimationFrame(chip); // the firmware runs its hook while it waits for commands
         return NotReady();
     }
     const uint32_t word = RingWordAt(chip, 0);
@@ -312,7 +494,9 @@ StepPlan PlanNext(EveChip& chip)
     const CommandInfo& info = InfoFor(word);
     if (info.kind != CommandKind::Unknown && words < 1u + info.fixedWords)
     {
+        NoteParameterWait(chip, words);
         c.phase = EVE_COPRO_WAITING_DATA;
+        AnimationFrame(chip);
         return NotReady();
     }
     c.step = CoproStep::Start;
@@ -332,8 +516,11 @@ void ApplyStep(EveChip& chip)
     {
         const uint32_t word = RingWordAt(chip, 0);
         SetRingRead(chip, RingRead(chip) + kRingWordBytes);
-        if (WriteDlWord(chip, word) && RingWordsAvailable(chip) == 0)
-            RaiseInterrupt(chip, kIntCmdEmpty);
+        const bool written = WriteDlWord(chip, word);
+        if (chip.firmwareTiming)
+            Charge(chip, FirmwareClocks::kDisplayListWord); // INT_CMDEMPTY at the publication
+        else if (written)
+            CmdEmptyIfDrained(chip);
         break;
     }
     case CoproStep::Start:
@@ -349,7 +536,21 @@ void ApplyStep(EveChip& chip)
         }
         for (uint32_t i = 0; i < info.fixedWords; ++i)
             c.params[i] = RingWordAt(chip, 1 + i);
-        if (info.kind != CommandKind::HangInPlace)
+        if (chip.firmwareTiming)
+            Charge(chip, FirmwareStartClocks(chip));
+        if (chip.firmwareTiming && chip.state.timing.stall != 0 && chip.charge != 0)
+        {
+            // Commands whose cost is all known here take the split now; the others when
+            // their cost is charged (AfterStep)
+            bool known = false;
+            const uint64_t left = ResumeCharge(chip, code, chip.charge, known);
+            if (known)
+            {
+                chip.charge = left;
+                chip.state.timing.stall = 0;
+            }
+        }
+        if (info.kind != CommandKind::HangInPlace && info.kind != CommandKind::Logo) // it ends at 0
             SetRingRead(chip, RingRead(chip) + kRingWordBytes * units);
         c.ringByteOffset = 0;
         if (BeginCommand(chip))
@@ -358,6 +559,9 @@ void ApplyStep(EveChip& chip)
     }
     case CoproStep::Body:
         ApplyBody(chip, units);
+        break;
+    case CoproStep::Publish:
+        Publish(chip);
         break;
     case CoproStep::None:
         break;
@@ -385,16 +589,57 @@ void Pump(EveChip& chip, uint64_t budget)
             }
             budget -= c.stall;
             c.stall = 0;
+            const CoproStep step = c.step;
+            const uint32_t command = step == CoproStep::Start ? RingWordAt(chip, 0) : c.command;
             ApplyStep(chip);
             FlushPendingRegister(chip);
+            if (chip.firmwareTiming)
+                AfterStep(chip, step, command);
             continue;
         }
         const StepPlan plan = PlanNext(chip);
         if (!plan.ready)
         {
             c.step = CoproStep::None;
+            if (CoproWaiting(chip))
+                PollTimer(chip);
+            if (c.phase == EVE_COPRO_IDLE)
+            {
+                chip.state.timing.charged = 0; // the tail of the last step ends in the wait
+                chip.state.timing.woke = 1;    // (also through a wait for the rest of a command)
+            }
             break;
         }
+        // A wait inside a command that no time passed in (the rest came in the same bus
+        // transfer) is none: the firmware went on from the wait before it, if any
+        if (chip.state.timing.stall != 0 && chip.state.totalClocks == chip.stallClock)
+            chip.state.timing.stall = chip.lastStall;
+        chip.lastStall = 0;
+        chip.stallClock = kNoStallClock; // settled
+        const bool resumed = chip.state.timing.stall != 0;
+        const bool video = c.command == kCmdPlayvideo || c.command == kCmdVideostart || c.command == kCmdVideoframe;
+        const bool imageTimed = chip.firmwareTiming && resumed && (c.command == kCmdLoadimage || video) && chip.inflateClocksValid;
+        const JpegClockModel* jpeg = video ? chip.videoClocks.get()
+                                     : chip.imageClocks == chip.jpegClocks.get() ? chip.jpegClocks.get() : nullptr;
+        if (imageTimed && jpeg != nullptr && jpeg->WaitsInWordLoop())
+            JpegWordsResumed(chip, chip.state.totalClocks - chip.waitBegan, MediaFromFifo(chip));
+        else if (imageTimed && MediaFromFifo(chip))
+            MediaFifoResumed(chip, chip.state.totalClocks - chip.waitBegan);
+        else if (chip.firmwareTiming && resumed && (c.command == kCmdInflate || imageTimed))
+            InflateResumed(chip, chip.state.totalClocks - chip.waitBegan);
+        else if (chip.firmwareTiming && resumed)
+        {
+            // What the firmware had to do before the wait it did during it; its wait for ring
+            // data runs the hook poll (trackers, timer, animation) before it looks again
+            CoproTimingState& t = chip.state.timing;
+            t.charged -= std::min(t.charged, chip.state.totalClocks - chip.waitBegan);
+            t.charged += FirmwarePollClocks(chip);
+        }
+        // The wake from idle; not when the coprocessor goes on inside a command (it woke when
+        // the command's first words came)
+        if (chip.firmwareTiming && chip.state.timing.woke && !resumed)
+            chip.state.timing.charged += FirmwareClocks::kWake + FirmwarePollClocks(chip);
+        chip.state.timing.woke = 0;
         c.phase = EVE_COPRO_EXECUTING;
         c.stepUnits = plan.units;
         c.stall = plan.cost;
@@ -408,7 +653,8 @@ void Pump(EveChip& chip, uint64_t budget)
 
 uint32_t RingRead(const EveChip& chip)
 {
-    return RegGet(chip, Reg::CmdRead) & kRingPointerMask;
+    const CoproTimingState& t = chip.state.timing;
+    return t.ahead ? t.read : RegGet(chip, Reg::CmdRead) & kRingPointerMask;
 }
 
 uint32_t RingWordsAvailable(const EveChip& chip)
@@ -516,8 +762,8 @@ void CompleteCommand(EveChip& chip)
     c.scanPos = 0;
     c.scanEntropy = 0;
     // INT_CMDEMPTY: the last command in the ring has completed [PG §5.4].
-    if (RingWordsAvailable(chip) == 0)
-        RaiseInterrupt(chip, kIntCmdEmpty);
+    if (!chip.firmwareTiming)
+        CmdEmptyIfDrained(chip);
 }
 
 void CoproFaultNow(EveChip& chip, CoproFault fault)
@@ -530,6 +776,7 @@ void CoproFaultNow(EveChip& chip, CoproFault fault)
     c.stall = 0;
     c.command = 0;
     c.ringByteOffset = 0;
+    DropTimingHold(chip);
     RegSet(chip, Reg::CmdRead, kFaultReadPointer);
     // An unknown command and an invalid stream leave a word at the start of RAM_CMD that
     // depends on the fault, likely a ROM address; other faults leave RAM_CMD as it is.
@@ -636,13 +883,30 @@ void CmdbAppendWord(EveChip& chip, uint32_t word)
     StoreLe32(cmd.base + write, word);
     cmd.MarkDirty(write);
     RegSet(chip, Reg::CmdWrite, (write + kRingWordBytes) & kRamCmdMask);
+    // Inside an SPI write no time passes between its words: the coprocessor sees them all at
+    // the transaction's end (or when time is run meanwhile), as the firmware sees a burst
+    // landed by its next look at REG_CMD_WRITE.
+    const SpiState& spi = chip.state.spi;
+    if (spi.selected && spi.phase == SpiPhase::WriteData)
+        return;
     CoproKick(chip);
+}
+
+void TouchChanged(EveChip& chip)
+{
+    const CoproState& c = chip.state.copro;
+    if (c.phase == EVE_COPRO_IDLE || c.phase == EVE_COPRO_WAITING_DATA)
+        AnimationFrame(chip); // the firmware polls the hook in its wait loops
 }
 
 void CoproReset(EveChip& chip)
 {
     CoproState& c = chip.state.copro;
     c = CoproState{};
+    chip.state.timing = CoproTimingState{};
+    chip.state.fifoTiming = FifoTimingState{};
+    chip.state.animation = AnimationState{};
+    SketchReset(chip);
     CoproDefaults(chip);
     c.phase = (RegGet(chip, Reg::CpuReset) & 1) ? EVE_COPRO_RESET : EVE_COPRO_IDLE;
     // An idle coprocessor with an empty ring reports INT_CMDEMPTY (REG_INT_FLAGS = 0x20
@@ -680,18 +944,100 @@ void CoproKick(EveChip& chip)
 
 void CoproRun(EveChip& chip, uint64_t clocks)
 {
-    Pump(chip, clocks);
+    // Waiting so far: what an event at the end of these clocks lets it plan begins now
+    Pump(chip, chip.state.copro.step == CoproStep::None ? 0 : clocks);
+}
+
+void NoteParameterWait(EveChip& chip, uint32_t words)
+{
+    CoproTimingState& t = chip.state.timing;
+    if (!chip.firmwareTiming || t.stall == words)
+        return;
+    // More words, not all: a wait time passed in has ended (kept, in case the rest comes at
+    // this same clock); one that none passed in is replaced
+    if (t.stall == 0)
+        chip.waitBegan = chip.state.totalClocks;
+    if (t.stall != 0 && chip.state.totalClocks != chip.stallClock)
+        chip.lastStall = t.stall;
+    t.stall = static_cast<uint8_t>(words); // 1 + the parameters there
+    chip.stallClock = chip.state.totalClocks;
+}
+
+void NoteStringWait(EveChip& chip)
+{
+    const uint32_t header = 1 + InfoFor(chip.state.copro.command).fixedWords;
+    NoteParameterWait(chip, header + RingDataAvailable(chip) / kRingWordBytes);
+}
+
+uint64_t StringWrapClocks(const EveChip& chip, const uint8_t* text, uint32_t length)
+{
+    const CoproState& c = chip.state.copro;
+    const uint32_t start = (RingRead(chip) + c.ringByteOffset) & kRamCmdMask;
+    return FirmwareStringWrapClocks(c.command, c.params, text, length, kRamCmdSize - start);
+}
+
+void DropTimingHold(EveChip& chip)
+{
+    CoproTimingState& t = chip.state.timing;
+    t.stall = 0;
+    chip.resumeMark = kResumeNone;
+    t.ahead = 0;
+    t.woke = 0;
+    t.charged = 0;
+    // The media FIFO's bytes are taken: their position is not dropped
+    FifoTimingState& f = chip.state.fifoTiming;
+    if (f.ahead)
+        RegSet(chip, Reg::MediafifoRead, f.read);
+    f = FifoTimingState{};
+}
+
+void CoproSetFirmwareTiming(EveChip& chip, bool on)
+{
+    CoproState& c = chip.state.copro;
+    if (!on && c.step == CoproStep::Publish)
+    {
+        // Instant from now on: what is waiting to be published is published.
+        c.step = CoproStep::None;
+        c.stall = 0;
+        Publish(chip);
+    }
+    if (!on)
+    {
+        FifoTimingState& f = chip.state.fifoTiming;
+        if (f.ahead)
+            RegSet(chip, Reg::MediafifoRead, f.read);
+        f = FifoTimingState{};
+    }
+    chip.firmwareTiming = on;
+    chip.inflateClocksValid = false; // a command in flight was not followed
+    chip.videoClocksValid = false;
+    chip.state.timing.charged = 0;
+    chip.charge = 0;
+    chip.chargeAfter = 0;
+    chip.unpublished = false;
+    CoproKick(chip);
 }
 
 uint64_t CoproClocksToNextEvent(const EveChip& chip)
 {
     const CoproState& c = chip.state.copro;
-    return c.step != CoproStep::None ? c.stall : UINT64_MAX;
+    if (c.step != CoproStep::None)
+        return c.stall;
+    // Waiting: the interrupt timer, if armed.
+    return chip.state.timer.armed && CoproWaiting(chip) ? TimerClocksLeft(chip) : UINT64_MAX;
 }
 
 void CoproSwapDone(EveChip& chip)
 {
-    if (chip.state.copro.phase == EVE_COPRO_WAITING_SWAP)
+    // CMD_LOGO counts clocks from the swap: CoproRun plans it at the end of this step
+    if (chip.state.copro.phase == EVE_COPRO_WAITING_SWAP && chip.state.copro.command != kCmdLogo)
+        CoproKick(chip);
+}
+
+void CoproFrame(EveChip& chip)
+{
+    const CoproState& c = chip.state.copro;
+    if (c.phase == EVE_COPRO_WAITING_SWAP && InfoFor(c.command).kind == CommandKind::Media)
         CoproKick(chip);
 }
 
@@ -724,7 +1070,16 @@ void GetCoproView(const EveChip& chip, EveCoproView& out)
 void CoproStateLoaded(EveChip& chip)
 {
     chip.coproBusy = false;
+    // A saved wait inside a command is one time passed in
+    chip.stallClock = kNoStallClock;
+    chip.waitBegan = chip.state.totalClocks;
+    chip.lastStall = 0;
+    chip.resumeMark = kResumeNone;
     MediaStateLoaded(chip);
+    chip.inflateClocksValid = false; // the model's state is not saved: no clocks for the rest
+    chip.videoClocksValid = false;
+    chip.state.fifoTiming.holdRing = 0; // ... nor a publication held for them
+    chip.state.fifoTiming.ringLag = 0;
     if (chip.state.copro.command == kCmdInflate)
         InflateRestore(chip);
 }

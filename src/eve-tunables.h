@@ -171,16 +171,6 @@ constexpr uint32_t kImageMaxHeight = 768;
 // 8-bit channels to RGB565 / ARGB4 by truncation (false: rounding). Not settled by the
 // documents.
 constexpr bool kLoadImageTruncates = true;
-// OPT_FULLSCREEN scales the image by an integer factor to fill the screen
-// (BITMAP_TRANSFORM_A / E and BITMAP_SIZE). The words the chip emits are not documented.
-constexpr bool kLoadImageFullscreenScales = true;
-// CMD_PLAYVIDEO decodes each frame (RGB565) at this RAM_G address and shows it with its
-// own display list (CLEAR, the bitmap, DISPLAY) and a frame swap. Not documented.
-constexpr uint32_t kVideoFrameAddress = 0;
-// Frame n is shown no earlier than n x dwMicroSecPerFrame after the start, measured in
-// REG_FREQUENCY clocks; OPT_NOTEAR waits for the previous swap before the next frame's
-// pixels are written. Not settled by the documents.
-constexpr bool kVideoPacedByFrequency = true;
 // REG_CMD_DL after fault recovery is left unchanged.
 constexpr bool kRecoveryKeepsCmdDl = true;
 // CMD_INFLATE expects a zlib stream with its 2-byte header.

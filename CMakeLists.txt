@@ -89,7 +89,16 @@ set(EVE_SOURCES
     src/eve-copro-mem.cpp
     src/eve-copro-matrix.cpp
     src/eve-copro-text.cpp
+    src/eve-copro-widgets.cpp
+    src/eve-copro-logo.cpp
     src/eve-copro-media.cpp
+    src/eve-copro-timing.cpp
+    src/eve-copro-inflate.cpp
+    src/eve-copro-image.cpp
+    src/eve-copro-jpeg.cpp
+    src/eve-copro-video.cpp
+    src/eve-copro-png.cpp
+    src/eve-jpeg.cpp
     src/eve-audio.cpp
     src/eve-state.cpp
     src/eve-debug.cpp

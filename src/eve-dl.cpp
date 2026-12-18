@@ -852,6 +852,17 @@ void StatePass(EveChip& chip)
 
 } // namespace
 
+// A snapshot line (REG_RENDERMODE 1, REG_SNAPSHOT): logical line `line` of the active list
+// drawn apart from the scan, in the probe buffers. R, G, B, A bytes per pixel.
+const uint8_t* DrawSnapshotLine(EveChip& chip, uint32_t line, uint32_t& width)
+{
+    LineRun run;
+    PrepareRun(chip, run, line, line == 0, true);
+    ExecuteLine<LineMode::Draw>(run);
+    width = run.width;
+    return run.color;
+}
+
 // --- Handles ------------------------------------------------------------------------------------
 
 uint32_t HandleWidth(const BitmapHandle& h)

@@ -142,10 +142,15 @@ EveChip* EveCreate(const EveConfig* config)
     chip->decoderState.reset(new (std::nothrow) uint8_t[chip->inflate->stateSize]());
     chip->workBuffer.reset(new (std::nothrow) uint8_t[kWorkBufferSize]());
     chip->inputBuffer.reset(new (std::nothrow) uint8_t[kRamCmdSize]());
+    chip->inflateClocks.reset(new (std::nothrow) InflateClockModel());
+    chip->pngClocks.reset(new (std::nothrow) PngClockModel());
+    chip->jpegClocks.reset(new (std::nothrow) JpegClockModel());
+    chip->videoClocks.reset(new (std::nothrow) VideoClockModel());
+    chip->imageClocks = chip->pngClocks.get();
     constexpr size_t kRgbaBytes = 4;
     const size_t imagePixels = kJpegMaxPixels > kPngMaxPixels ? kJpegMaxPixels : kPngMaxPixels;
     chip->imageBuffer.reset(new (std::nothrow) uint8_t[imagePixels * kRgbaBytes]);
-    if (!chip->decoderState || !chip->workBuffer || !chip->inputBuffer || !chip->imageBuffer || !InitRegions(*chip) || !InitDrawing(*chip))
+    if (!chip->decoderState || !chip->workBuffer || !chip->inputBuffer || !chip->inflateClocks || !chip->pngClocks || !chip->jpegClocks || !chip->videoClocks || !chip->imageBuffer || !InitRegions(*chip) || !InitDrawing(*chip))
     {
         SetLastError("EveCreate: out of memory");
         delete chip;

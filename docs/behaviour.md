@@ -10,7 +10,8 @@ The FT812 as the FT81x datasheet and programming guide describe it, and as the c
 | Registers | the FT812 register table: reset values, widths, read-only and clear-on-read registers, computed registers (`REG_ID`, `REG_CLOCK`, `REG_FRAMES`, `REG_CMDB_SPACE`, ...) |
 | Timing | scan timing in system clocks, frame events, frame and line swaps (`REG_DLSWAP`), `INT_N` and every interrupt source, audio playback and sound effect timing |
 | Graphics engine | every FT81x display list command; call stack, macros, context stack; all primitives; all FT812 bitmap formats; `NEAREST` / `BILINEAR`, `BORDER` / `REPEAT`, cells, palettes; scissor, alpha test, stencil, blend, color mask, tag and `REG_TAG`; line cost and budget; `REG_ROTATE` (all eight), `REG_SWIZZLE`, `REG_CSPREAD` |
-| Coprocessor | the ring with faults and recovery; memory commands; `CMD_INFLATE`; matrices; `CMD_TEXT`, `CMD_NUMBER`, fonts (`SETFONT`, `SETFONT2`, `ROMFONT`), `CMD_SETBITMAP`, `CMD_GRADIENT`; the media FIFO; `CMD_LOADIMAGE` (PNG, baseline JPEG, the chip's limits and output formats); `CMD_PLAYVIDEO`, `CMD_VIDEOSTART`, `CMD_VIDEOFRAME` (M-JPEG AVI); the undocumented command codes as the coprocessor ROM runs them (most complete without effect, a few hang, some fault) |
+| Coprocessor | the ring with faults and recovery; memory commands; `CMD_INFLATE`; matrices; `CMD_TEXT`, `CMD_NUMBER`, fonts (`SETFONT`, `SETFONT2`, `ROMFONT`), `CMD_SETBITMAP`, `CMD_GRADIENT`; the widgets (`CMD_BUTTON`, `CMD_KEYS`, `CMD_PROGRESS`, `CMD_SLIDER`, `CMD_SCROLLBAR`, `CMD_TOGGLE`, `CMD_DIAL`, `CMD_GAUGE`, `CMD_CLOCK`), `CMD_SPINNER`, `CMD_SCREENSAVER`, `CMD_LOGO` (all 128 lists; it ends with `REG_CMD_READ` and `REG_CMD_WRITE` at 0, words written meanwhile are lost), `CMD_SKETCH`, `CMD_CSKETCH`, `CMD_STOP`, `CMD_SNAPSHOT`, `CMD_SNAPSHOT2`, `CMD_INTERRUPT`, each with the display list words the chip's firmware writes; the media FIFO; `CMD_LOADIMAGE` (PNG, baseline JPEG decoded as the chip's JPEG block does, the chip's limits and output formats, `OPT_FULLSCREEN`); `CMD_PLAYVIDEO`, `CMD_VIDEOSTART`, `CMD_VIDEOFRAME` (M-JPEG AVI); the undocumented command codes as the coprocessor ROM runs them (most complete without effect, a few hang, some fault) |
+| Coprocessor timing | instant by default; `EveSetCoprocessorTiming` makes every command take the clocks the chip's firmware spends on it |
 | State | snapshots at any point, operations in flight included |
 
 ## Not covered
@@ -18,9 +19,8 @@ The FT812 as the FT81x datasheet and programming guide describe it, and as the c
 | Part | What happens |
 |---|---|
 | Other EVE chips | FT80x, FT810 / 811 / 813 and BT81x are not emulated (`EVE_MODEL_FT812` is the only model) |
-| Widgets | `CMD_BUTTON`, `CMD_CLOCK`, `CMD_GAUGE`, `CMD_KEYS`, `CMD_PROGRESS`, `CMD_SCROLLBAR`, `CMD_SLIDER`, `CMD_DIAL`, `CMD_TOGGLE` fault the coprocessor |
-| Other coprocessor features | `CMD_SNAPSHOT`, `CMD_SNAPSHOT2`, `CMD_SKETCH`, `CMD_SPINNER`, `CMD_SCREENSAVER`, `CMD_LOGO` fault; the touch commands (`CMD_CALIBRATE`, `CMD_TRACK`, `CMD_TOUCH_TRANSFORM`) complete without effect |
-| Touch | no touch input; touch registers read their reset values |
+| Other coprocessor features | the touch commands (`CMD_CALIBRATE`, `CMD_TRACK`, `CMD_TOUCH_TRANSFORM`) complete without effect |
+| Touch | no touch input: touch registers are plain registers, so `CMD_SKETCH` and `CMD_CSKETCH` have nothing to draw yet |
 | Audio | no samples: playback and sound effects run their timing (read pointer, flags, interrupts) only |
 | Others | NOR flash, `REG_RENDERMODE` 1 (single-line rendering for snapshots), `REG_TAP_CRC` |
 
@@ -84,12 +84,13 @@ The FT812 as the FT81x datasheet and programming guide describe it, and as the c
 
 | Point | Choice |
 |---|---|
-| Command durations | all 0: the ring runs at once |
+| Command durations | all 0 by default: the ring runs at once. With `EVE_COPRO_TIMING_FIRMWARE`, one firmware instruction per system clock; the JPEG block's own time is taken as none |
 | `CMD_SETMATRIX` rounding | down (observed: 45° gives D = −182) |
 | `CMD_LOADIMAGE` limits | JPEG up to 524 288 pixels, PNG up to 483 328 pixels, 1024 × 768 at most; larger images fault |
 | `CMD_LOADIMAGE` color conversion | truncation to RGB565 / ARGB4 |
-| `OPT_FULLSCREEN` | scales by an integer factor to fill the screen |
-| `CMD_PLAYVIDEO` | each frame decoded to `RAM_G` 0 and shown with its own display list and a frame swap; frames paced by `REG_FREQUENCY` |
+| `OPT_FULLSCREEN` | scales by min(screen / image) per side, bilinear (observed) |
+| `CMD_PLAYVIDEO` | each frame decoded to `RAM_G` 0, one display list for all of them; the pace is the video's rate in display frames, by `REG_FREQUENCY` (observed) |
+| `OPT_NOTEAR` | waits for the next frame |
 | `CMD_MEMCRC` | CRC-32 as zlib computes it |
 | `REG_CMD_DL` after fault recovery | unchanged |
 | `CMD_INFLATE` input | a zlib stream with its 2-byte header |

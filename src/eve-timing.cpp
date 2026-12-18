@@ -36,6 +36,7 @@ void FrameEvent(EveChip& chip)
         ApplySwap(chip);
     ++scan.frames;
     RegSet(chip, Reg::Frames, static_cast<uint32_t>(scan.frames));
+    AnimationFrame(chip); // the firmware polls REG_FRAMES while it waits
     ++scan.completedFrames;
     FoldFrameMetrics(chip);
 }
@@ -121,9 +122,12 @@ void Advance(EveChip& chip, uint64_t clocks)
         const uint64_t step = std::max<uint64_t>(1, std::min(clocks, NextEvent(chip)));
         chip.state.totalClocks += step;
         chip.state.scan.clocksSinceReset += step;
+        const uint64_t frames = chip.state.scan.frames;
         AdvanceScan(chip, step);
         AudioAdvance(chip, step);
         CoproRun(chip, step);
+        if (chip.state.scan.frames != frames)
+            CoproFrame(chip); // after CoproRun: what it plans begins now
         clocks -= step;
     }
 }

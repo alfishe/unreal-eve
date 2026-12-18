@@ -7,6 +7,10 @@
 
 #include "eve/eve.h"
 #include "eve-tunables.h"
+#include "eve-inflate-timing.h"
+#include "eve-jpeg-timing.h"
+#include "eve-video-timing.h"
+#include "eve-png-timing.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -296,27 +300,32 @@ enum class CoproStep : uint8_t
     None,
     DisplayListWord,  // copy one ring word to RAM_DL
     Start,            // read a command and its fixed parameters
-    Body              // the next piece of the command in flight
+    Body,             // the next piece of the command in flight
+    Publish           // firmware timing: REG_CMD_READ shows the coprocessor's position
 };
 
-// AVI stream state of CMD_PLAYVIDEO / CMD_VIDEOSTART / CMD_VIDEOFRAME.
+// The firmware's video state (CMD_PLAYVIDEO, CMD_VIDEOSTART, CMD_VIDEOFRAME): its variables
+// and the chunk in progress. Kept between the commands.
 struct VideoState
 {
-    uint32_t framePeriodUs;        // avih dwMicroSecPerFrame
-    uint32_t totalFrames;          // avih dwTotalFrames
-    uint32_t width, height;        // avih dwWidth / dwHeight
-    uint32_t videoStream;          // index of the 'vids' stream: chunks "NNdc" / "NNdb"
-    uint32_t frameIndex;           // frames shown or loaded so far
-    uint32_t moviRemaining;        // bytes of the movi list not yet read
-    uint32_t skipRemaining;        // bytes of a chunk being skipped
-    uint32_t chunkSize;            // size of the chunk being collected (without its pad byte)
-    uint32_t parserStage;          // AVI parser stage
-    uint32_t riffRemaining;        // bytes of the AVI file not yet read
-    uint64_t startClock;           // clocksSinceReset when playback started (frame pacing)
-    uint8_t ready;                 // the header has been read (CMD_VIDEOSTART)
-    uint8_t inMovi;                // the parser is inside the movi list
-    uint8_t reserved0[6];
+    uint32_t remaining;            // bytes of the RIFF chunk not yet read
+    uint32_t frames;               // frames taken (CMD_VIDEOFRAME: not 0 once it has its frame)
+    uint32_t startFrame;           // REG_FRAMES when the first frame was shown
+    uint32_t rate;                 // video frames per display frame, 16.16
+    uint32_t streamType;           // the last strh's fccType
+    uint32_t audioBase, audioWrite; // the audio buffer in RAM_G, the write offset in it
+    uint32_t chunkType, chunkSize;
+    uint32_t left;                 // bytes of the chunk's body still to go through its handler
+    uint32_t heldBytes;            // the bytes left of the last word read, low byte first
+    uint32_t waitFrame;            // OPT_NOTEAR: REG_FRAMES when the wait began
+    uint32_t options;              // the command's, as the firmware keeps them
+    uint8_t held;                  // ... how many
+    uint8_t audio;                 // an audio chunk came
+    uint8_t audioFormat;           // VideoAudio: what is done with the audio chunks' bytes
+    uint8_t looking;               // firmware timing: waiting for the display, since...
+    uint64_t lookClock;            // ... this clock (the firmware's first look)
 };
+static_assert(sizeof(VideoState) == 64, "the state record's layout (versions 8-12)");
 
 // Persistent coprocessor state (programming guide) plus the execution state. The command
 // in flight is described completely by this record and the INFLIGHT region, so a
@@ -386,6 +395,76 @@ struct FrameMetricsState
 
 // The control state, saved whole by EveSaveState. Coprocessor, graphics and in-flight
 // parts are added by their units (see eve-copro.h).
+// The animation the firmware runs while it waits (CMD_SPINNER, CMD_SCREENSAVER, CMD_SKETCH
+// until CMD_STOP or CMD_COLDSTART). It and the sketch end the state record, so older
+// records (version 8 without both, 9 without the sketch) load as a prefix.
+enum EveAnimation : uint32_t
+{
+    kAnimationNone = 0,
+    kAnimationSpinner = 1, // + style 0...3
+    kAnimationScreensaver = 5,
+    kAnimationSketch = 6,     // a dot at each new touch position (resistive touch)
+    kAnimationSketchLine = 7, // dots along the way from the last position (capacitive, CMD_CSKETCH)
+};
+
+struct AnimationState
+{
+    uint32_t kind;     // EveAnimation
+    int32_t x, y;      // spinner center, 1/16 pixel
+    uint32_t scale;    // spinner lengths are shifted left by it
+};
+
+// CMD_SKETCH / CMD_CSKETCH: where they draw, and the firmware's last touch position (kept
+// from one sketch to the next; all ones after reset and CMD_COLDSTART).
+constexpr uint32_t kSketchNoPosition = 0xFFFFFFFF;
+
+struct SketchState
+{
+    int32_t x, y;           // the bitmap's top left on the screen
+    uint32_t width, height; // pixels
+    uint32_t address;       // the bitmap
+    uint32_t format;        // L8 (3) draws a cross of dots, anything else sets one L1 bit
+    uint32_t rate;          // CMD_CSKETCH: positions per second the way is drawn with
+    uint32_t lastClock;     // REG_CLOCK when the way was last drawn (or the sketch began)
+    uint32_t lastPosition;  // REG_TOUCH_SCREEN_XY the last time the hook ran
+};
+
+// Firmware timing (EveSetCoprocessorTiming): the coprocessor applies a step at once, and
+// the host sees REG_CMD_READ move (and INT_CMDEMPTY) when the firmware would have got there.
+struct CoproTimingState
+{
+    uint32_t read;        // the coprocessor's own ring position while it is ahead of REG_CMD_READ
+    uint8_t ahead;        // `read` is not published yet
+    uint8_t woke;         // the coprocessor left its idle wait: the next step pays the wake
+    uint8_t trackerReady; // CMD_TRACK has cleared the firmware's tracker table since CMD_COLDSTART
+    uint8_t stall;        // 1 + the parameters read when the command waited for the rest (0: none)
+    uint64_t charged;     // firmware clocks since the last publication
+};
+
+// CMD_INTERRUPT with a delay: the firmware arms a timer and goes on; its wait loops raise
+// INT_CMDFLAG once REG_CLOCK has passed the target.
+struct InterruptTimerState
+{
+    uint32_t target;      // REG_CLOCK value
+    uint8_t armed;
+    uint8_t reserved[3];
+};
+
+// Firmware timing of a command reading the media FIFO word by word (CMD_LOADIMAGE): its
+// position while it is ahead of REG_MEDIAFIFO_READ; REG_CMD_READ held back (the firmware
+// moves it past the command's words once, after the first FIFO word) and the clocks after
+// that publication.
+struct FifoTimingState
+{
+    uint32_t read;
+    uint8_t ahead;     // `read` is not published yet
+    uint8_t holdRing;  // REG_CMD_READ waits for the ring step
+    uint8_t ringStep;  // that step is next
+    uint8_t ringLag;   // words of the command the next publication of REG_CMD_READ leaves out
+                       // (a video command's last parameter is read later)
+    uint64_t ringAfter; // clocks after the ring step's publication
+};
+
 struct ControlState
 {
     uint32_t magic;
@@ -402,11 +481,25 @@ struct ControlState
     BitmapHandle handles[kHandleCount];
     GraphicsContext context;   // carried between lines unless reset per line
     FrameMetricsState metrics; // the last completed frame's line costs (replaced at frame end)
+    AnimationState animation;  // version 9
+    SketchState sketch;        // version 10
+    CoproTimingState timing;   // version 11
+    InterruptTimerState timer; // version 11
+    FifoTimingState fifoTiming; // last: version 12
 };
 static_assert(std::is_trivially_copyable<ControlState>::value, "ControlState must be trivially copyable");
 
 constexpr uint32_t kStateMagic = 0x31455645; // "EVE1"
-constexpr uint32_t kStateVersion = 8; // 8: FrameMetricsState
+constexpr uint32_t kStateVersion = 13; // 8: FrameMetricsState, 9: AnimationState, 10: SketchState, 11: CoproTimingState, InterruptTimerState, 12: FifoTimingState, 13: VideoState's fields
+constexpr uint32_t kStateVersionWithoutAnimation = 8;
+constexpr size_t kStateSizeWithoutAnimation = offsetof(ControlState, animation);
+constexpr uint32_t kStateVersionWithoutSketch = 9;
+constexpr size_t kStateSizeWithoutSketch = offsetof(ControlState, sketch);
+constexpr uint32_t kStateVersionWithoutTiming = 10;
+constexpr size_t kStateSizeWithoutTiming = offsetof(ControlState, timing);
+constexpr uint32_t kStateVersionWithoutFifoTiming = 11;
+constexpr size_t kStateSizeWithoutFifoTiming = offsetof(ControlState, fifoTiming);
+constexpr uint32_t kStateVersionOldVideo = 12; // the same size, VideoState with other fields
 
 struct PaletteCache
 {
@@ -472,6 +565,25 @@ struct EveChip
         uint32_t loadImagePerPixel;
     } costs;
 
+    // Firmware timing (host configuration, not saved): EveSetCoprocessorTiming.
+    bool firmwareTiming;
+    uint64_t charge;      // firmware clocks of the step being applied
+    uint64_t chargeAfter; // firmware clocks after the step's publication (its tail)
+    bool unpublished;     // the step's data word is not published (it moves with a later one)
+    uint64_t stallClock;  // state.totalClocks when the command began to wait for its parameters
+    uint64_t waitBegan;   // ... when it began to wait at all (the first of those waits)
+    uint8_t lastStall;    // the wait before it, which time passed in (timing.stall's coding)
+    uint8_t resumeMark;   // a command's own split of its cost at that wait: ResumeMark
+    uint64_t resumeClocks;
+    uint64_t sketchHookClocks; // the firmware clocks of the sketch hook's last run
+    std::unique_ptr<EveLib::InflateClockModel> inflateClocks; // CMD_INFLATE's clocks
+    std::unique_ptr<EveLib::PngClockModel> pngClocks;          // CMD_LOADIMAGE's of a PNG
+    std::unique_ptr<EveLib::JpegClockModel> jpegClocks;        // ... of a JPEG
+    std::unique_ptr<EveLib::VideoClockModel> videoClocks;      // ... of a video command
+    bool videoClocksValid;     // it followed the file so far (CMD_VIDEOFRAME goes on with it)
+    EveLib::ImageClockModel* imageClocks; // the one CMD_LOADIMAGE's file follows (by its first word)
+    bool inflateClocksValid;   // one of them follows the command in flight (begun with firmware timing on)
+
     // Derived coprocessor state (never saved, rebuilt after a restore).
     bool coproBusy;                        // re-entrancy guard of the coprocessor pump
     std::unique_ptr<uint8_t[]> decoderState; // inflate state of a decoder that is not plain
@@ -479,6 +591,7 @@ struct EveChip
     std::unique_ptr<uint8_t[]> inputBuffer;  // ring data handed to a decoder in one piece
     std::unique_ptr<uint8_t[]> imageBuffer;  // decoded image (canonical layout), CMD_LOADIMAGE
     uint32_t imagePalette[EveLib::kPaletteEntries]; // its palette, for indexed PNG
+    uint8_t imagePaletteBytes[2 * EveLib::kPaletteEntries]; // that palette as the firmware writes it
     bool imageDecoded;                       // imageBuffer holds the image in flight
 
     // Derived drawing state.
@@ -622,8 +735,15 @@ void CoproReset(EveChip& chip);               // coprocessor state to defaults
 void CoproHold(EveChip& chip, bool hold);     // REG_CPURESET bit 0
 void CoproKick(EveChip& chip);                // new ring data or media FIFO data
 void CoproRun(EveChip& chip, uint64_t clocks); // spend clocks, apply what completes
+void CoproSetFirmwareTiming(EveChip& chip, bool on); // EveSetCoprocessorTiming
+void DropTimingHold(EveChip& chip);           // firmware timing: forget the unpublished step
+void AnimationFrame(EveChip& chip);            // a new REG_FRAMES: the animation's REG_MACRO_0/1
+void StartSketch(EveChip& chip);               // CMD_SKETCH / CMD_CSKETCH from the parameters
+void SketchReset(EveChip& chip);               // reset and CMD_COLDSTART: no last position
+void TouchChanged(EveChip& chip);              // REG_TOUCH_SCREEN_XY changed: the idle hook sees it
 uint64_t CoproClocksToNextEvent(const EveChip& chip);
 void CoproSwapDone(EveChip& chip);            // a pending swap completed
+void CoproFrame(EveChip& chip);               // a new REG_FRAMES: a video waiting for it goes on
 uint32_t CmdbSpace(const EveChip& chip);
 void CmdbAppendWord(EveChip& chip, uint32_t word);
 void GetCoproView(const EveChip& chip, EveCoproView& out);
@@ -635,6 +755,7 @@ uint32_t FrameLinesDue(const EveChip& chip);  // visible lines of the frame in f
 void CatchUp(EveChip& chip);                  // draw every line sampled up to now
 void FrameStart(EveChip& chip);               // new frame: nothing drawn yet
 void DisplayListSwapped(EveChip& chip, bool changed); // a new active list (changed: other words)
+const uint8_t* DrawSnapshotLine(EveChip& chip, uint32_t line, uint32_t& width); // RGBA, probe buffers
 void DrawingInvalidate(EveChip& chip);        // derived drawing state is stale (restore)
 void GetLineCost(const EveChip& chip, uint32_t line, EveLineCost& out);
 void FoldFrameMetrics(EveChip& chip);          // the frame's line costs into state.metrics (frame end)

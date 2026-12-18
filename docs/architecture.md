@@ -74,11 +74,15 @@ The coprocessor is a state machine over the command ring. At each step it plans 
 | Memory | `CMD_MEMWRITE`, `MEMSET`, `MEMZERO`, `MEMCPY`, `MEMCRC`, `REGREAD`, `GETPTR`, `INFLATE` | progress kept in the coprocessor's record; `INFLATE` streams through the inflater, its state or consumed input in `INFLIGHT` |
 | Matrix | `CMD_LOADIDENTITY`, `TRANSLATE`, `SCALE`, `ROTATE`, `SETMATRIX`, `GETMATRIX` | the current matrix is kept as the bitmap transform itself (screen to bitmap); angle steps and rounding as the coprocessor ROM does them |
 | Text | `CMD_TEXT`, `NUMBER`, `SETFONT`, `SETFONT2`, `ROMFONT`, `SETBITMAP`, `GRADIENT`, `SETBASE` | the display list words are generated whole into `INFLIGHT`, in the order the ROM emits them, then copied as their cost elapses |
+| Widgets | `CMD_BUTTON`, `KEYS`, `PROGRESS`, `SLIDER`, `SCROLLBAR`, `TOGGLE`, `DIAL`, `GAUGE`, `CLOCK` | generated and emitted like text, word for word as the chip's firmware does |
+| Animations | `CMD_SPINNER`, `SCREENSAVER`, `SKETCH`, `CSKETCH`, `STOP` | the command writes its display list, then a background step moves it on each frame (or touch) until `CMD_STOP` |
+| Logo | `CMD_LOGO` | its pictures are inflated from ROM to `RAM_G`, then 128 lists are drawn, each after the swap of the one before |
+| Snapshots | `CMD_SNAPSHOT`, `SNAPSHOT2` | the display list is drawn into `RAM_G`, dithered in the 16-bit formats |
 | Media | `CMD_LOADIMAGE`, `MEDIAFIFO`, `PLAYVIDEO`, `VIDEOSTART`, `VIDEOFRAME` | the file is collected into `INFLIGHT` (from the ring or the media FIFO), checked against the chip's limits, decoded, converted into `RAM_G`, then the bitmap's display list words are emitted |
 
 Invalid data, an unknown command code, a display list overflow and the commands the library does not emulate fault the coprocessor: `REG_CMD_READ` reads `0xFFF` until the host's recovery sequence (`REG_CPURESET`, the ring pointers), as on the chip. `EveGetCoprocessor` shows the fault's reason.
 
-Command durations are not documented. They are named constants, all 0 for now: the coprocessor runs everything in the ring at once, which is what software that waits for `REG_CMD_READ` = `REG_CMD_WRITE` expects.
+Command durations are not documented. By default they are 0: the coprocessor runs everything in the ring at once, which is what software that waits for `REG_CMD_READ` = `REG_CMD_WRITE` expects. With firmware timing (`EveSetCoprocessorTiming`) each piece takes the clocks the chip's firmware spends on it. For most commands that is a count over their parameters (`eve-copro-timing`); for compressed data it follows the data, so clock models walk the stream as the firmware does (`eve-copro-inflate`, `-png`, `-jpeg`, `-video`).
 
 ## 5. Decoders
 

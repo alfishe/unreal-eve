@@ -14,7 +14,14 @@ bool ValidState(const ControlState& state, const EveChip& chip)
         SetLastError("EveLoadState: not an eve-emu state");
         return false;
     }
-    if (state.version != kStateVersion || state.size != sizeof(ControlState))
+    const bool current = state.version == kStateVersion && state.size == sizeof(ControlState);
+    const bool withoutAnimation = state.version == kStateVersionWithoutAnimation && state.size == kStateSizeWithoutAnimation;
+    const bool withoutSketch = state.version == kStateVersionWithoutSketch && state.size == kStateSizeWithoutSketch;
+    const bool withoutTiming = state.version == kStateVersionWithoutTiming && state.size == kStateSizeWithoutTiming;
+    const bool withoutFifoTiming =
+        state.version == kStateVersionWithoutFifoTiming && state.size == kStateSizeWithoutFifoTiming;
+    const bool oldVideo = state.version == kStateVersionOldVideo && state.size == sizeof(ControlState);
+    if (!current && !oldVideo && !withoutAnimation && !withoutSketch && !withoutTiming && !withoutFifoTiming)
     {
         SetLastError("EveLoadState: state version or size does not match this library");
         return false;
@@ -60,15 +67,26 @@ void EveSaveState(const EveChip* chip, void* out)
 int EveLoadState(EveChip* chip, const void* in, size_t size)
 {
     SetLastError("");
-    if (in == nullptr || size != sizeof(ControlState))
+    // Older records are this one without the trailing parts: version 8 without the
+    // AnimationState and what follows it (no animation), 9 without the SketchState, 10
+    // without the CoproTimingState (REG_CMD_READ is the coprocessor's position), 11 without
+    // the FifoTimingState (REG_MEDIAFIFO_READ is). Before 13 the VideoState was another.
+    if (in == nullptr || (size != sizeof(ControlState) && size != kStateSizeWithoutAnimation &&
+                          size != kStateSizeWithoutSketch && size != kStateSizeWithoutTiming &&
+                          size != kStateSizeWithoutFifoTiming))
     {
         SetLastError("EveLoadState: wrong state size");
         return 1;
     }
-    ControlState state;
-    std::memcpy(&state, in, sizeof(state));
+    ControlState state{};
+    state.sketch.lastPosition = kSketchNoPosition;
+    std::memcpy(&state, in, size);
     if (!ValidState(state, *chip))
         return 1;
+    if (state.version != kStateVersion)
+        state.copro.video = VideoState{}; // a video in flight is not carried over
+    state.version = kStateVersion;
+    state.size = sizeof(ControlState);
     chip->state = state;
     StateLoaded(*chip);
     return 0;

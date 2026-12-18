@@ -293,6 +293,7 @@ void CommitRegister(EveChip& chip, const RegInfo& info, uint32_t oldValue)
         CoproKick(chip);
         break;
     case RegEffect::CmdRead:
+        DropTimingHold(chip); // the host sets the position (fault recovery)
         break;
     case RegEffect::CmdDl:
         chip.state.copro.displayListFull = 0;

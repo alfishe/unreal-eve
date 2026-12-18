@@ -57,13 +57,13 @@ int irq = EveIntAsserted(chip);          /* the INT_N pin */
 
 ## The ROM image
 
-The FT81x ROM holds the built-in fonts (16 to 34) and a few tables the coprocessor uses (the `CMD_GRADIENT` ramp). The image is in [`rom/ft81x.rom`](rom) (1152 KB, `0x1E0000`–`0x2FFFFF`); pass it in `EveConfig.romImage`. Without it the chip runs normally, but ROM reads return 0, so text and gradients draw nothing. The ROM is Bridgetek's work and all rights in it belong to Bridgetek; the same image is contained in Bridgetek's own EVE emulator. It is not covered by the MIT license: see [rom/README.md](rom/README.md) and [docs/usage.md](docs/usage.md#8-the-rom-image).
+The FT81x ROM holds the built-in fonts (16 to 34) and a few tables the coprocessor uses (the `CMD_GRADIENT` ramp, the `CMD_LOGO` pictures). The image is in [`rom/ft81x.rom`](rom) (1152 KB, `0x1E0000`–`0x2FFFFF`); pass it in `EveConfig.romImage`. Without it the chip runs normally, but ROM reads return 0, so text, gradients and round widgets (dial, gauge, clock) are not drawn properly. The ROM is Bridgetek's work and all rights in it belong to Bridgetek; the same image is contained in Bridgetek's own EVE emulator. It is not covered by the MIT license: see [rom/README.md](rom/README.md) and [docs/usage.md](docs/usage.md#8-the-rom-image).
 
 ## Scope
 
 - **FT812 only.** The rest of the EVE family (FT80x, FT810 / 811 / 813, BT81x) is not emulated or tested.
-- **Not emulated:** the widgets (`CMD_BUTTON`, `CMD_KEYS`, `CMD_SLIDER`, ...), `CMD_SNAPSHOT*`, `CMD_SKETCH`, the spinner, screensaver and logo (they fault the coprocessor), touch, NOR flash, audio samples (audio *timing* is emulated), `REG_RENDERMODE` 1, `REG_TAP_CRC`.
-- **Open:** a few behaviours the FT812 documents do not settle (coprocessor command durations, the line budget overhead, ...). Each is a named constant with the choice made, listed in [docs/behaviour.md](docs/behaviour.md).
+- **Not emulated:** the touch engine (`CMD_SKETCH` draws when `REG_TOUCH_SCREEN_XY` changes, but nothing moves it yet), NOR flash, audio samples (audio *timing* is emulated), `REG_RENDERMODE` 1, `REG_TAP_CRC`.
+- **Open:** a few behaviours the FT812 documents do not settle (the line budget overhead, the JPEG block's own time, ...). Each is a named constant with the choice made, listed in [docs/behaviour.md](docs/behaviour.md).
 
 ## Documentation
 

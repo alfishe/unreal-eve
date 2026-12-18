@@ -111,6 +111,14 @@ Advance the chip to the CPU's present before every bus access; that is all the s
 
 **Clock changes.** `EveSystemClockHz` is 0 while the clock is stopped (sleep, standby, power down) and changes with `CLKSEL`; re-read it after host commands. `EveAdvance` does nothing while the clock is stopped. `EveTotalClocks` counts the clocks run since creation (it is not `REG_CLOCK`).
 
+**Coprocessor time.** By default every coprocessor command completes as soon as it is in the ring. Software that depends on how long commands take can have the chip's own durations:
+
+```c
+EveSetCoprocessorTiming(chip, EVE_COPRO_TIMING_FIRMWARE);
+```
+
+Each command then takes the system clocks the chip's firmware spends on it (one instruction per clock), and `REG_CMD_READ`, `REG_CMDB_SPACE` and `INT_CMDEMPTY` move when it is done. Not counted: the JPEG block's own decoding time, the drawing of a line by `CMD_SKETCH` / `CMD_CSKETCH`, and video with `OPT_NOTEAR`. The setting belongs to the host and is not saved in snapshots; switch it while no command is running, or the one in flight finishes untimed.
+
 ## 5. The picture
 
 The host owns the frame buffer, ARGB8888:
@@ -152,7 +160,7 @@ A host that never uses those commands but built without the decoders can pass st
 
 The FT81x ROM area `0x1E0000`–`0x2FFFFF` (1152 KB) holds the ROM fonts 16 to 34, the font table at `ROM_FONTROOT` and a few tables the coprocessor uses. The image is in [`rom/ft81x.rom`](../rom); the library does not embed it, the host loads it and passes it in `EveConfig.romImage`. Its contents belong to Bridgetek (the same image is contained in Bridgetek's own EVE emulator) and are not under the library's MIT license, see [rom/README.md](../rom/README.md). The library keeps the pointer, so the memory must outlive the chip. A shorter image is taken as the end of the area (`0x300000 - size` to `0x2FFFFF`).
 
-Without the image the chip runs normally, but ROM reads return 0 (except the font table pointer), so `CMD_TEXT`, `CMD_NUMBER`, a display list that draws ROM font glyphs and `CMD_GRADIENT` draw nothing. Example 04 loads `rom/ft81x.rom` (or the file `$EVE_ROM_PATH` names).
+Without the image the chip runs normally, but ROM reads return 0 (except the font table pointer), so `CMD_TEXT`, `CMD_NUMBER`, a display list that draws ROM font glyphs and `CMD_GRADIENT` draw nothing, and widgets lose their text, shading and round parts, and `CMD_LOGO` its pictures. Example 04 loads `rom/ft81x.rom` (or the file `$EVE_ROM_PATH` names).
 
 ## 9. Snapshots
 

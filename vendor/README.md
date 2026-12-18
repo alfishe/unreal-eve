@@ -18,6 +18,5 @@ target:
 - `stb_image` is compiled in `src/eve-vendor-stb.cpp` with `STB_IMAGE_STATIC`: all of its
   functions have internal linkage.
 
-stb_image expands indexed PNG images to RGBA; the built-in PNG decoder maps each pixel
-back to the first palette entry of the same color (the picture is identical; an image with
-duplicate palette entries gets the first index).
+stb_image expands indexed PNG images to RGBA; the built-in PNG decoder hands it such a file
+as a gray one, whose samples are the palette indices.

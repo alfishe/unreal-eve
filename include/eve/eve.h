@@ -67,6 +67,17 @@ uint64_t EveClocksToNextEvent(const EveChip* chip);
 uint32_t EveSystemClockHz(const EveChip* chip); /* 0 while stopped */
 uint64_t EveTotalClocks(const EveChip* chip);   /* since creation; not REG_CLOCK */
 
+/* How long coprocessor work takes. INSTANT (the default): every command completes as soon
+   as it is in the ring. FIRMWARE: each step takes the system clocks the FT81x firmware
+   spends on it (one firmware instruction per clock), and REG_CMD_READ, REG_CMDB_SPACE and
+   INT_CMDEMPTY move when it is done. Host configuration, not saved with the state. */
+typedef enum EveCoprocessorTiming
+{
+    EVE_COPRO_TIMING_INSTANT = 0,
+    EVE_COPRO_TIMING_FIRMWARE = 1
+} EveCoprocessorTiming;
+void EveSetCoprocessorTiming(EveChip* chip, EveCoprocessorTiming timing);
+
 /* --- Outputs ----------------------------------------------------------------------- */
 
 int EveIntAsserted(const EveChip* chip); /* INT_N low */
