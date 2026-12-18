@@ -62,7 +62,7 @@ The FT812 as the FT81x datasheet and programming guide describe it, and as the c
 | Graphics context reset | every line (observed) |
 | Line budget overhead | 0 clocks of the line period kept from drawing; the budget is `REG_HCYCLE` × `REG_PCLK`, with the guide's floor at 2048 |
 | Fill rates | 16 pixels per clock for points, lines, rectangles and edge strips; bilinear 4, bilinear paletted 2 (the guide's table) |
-| Handles 16 to 31 at reset | set to the ROM fonts, so a display list can use them directly |
+| Handles 16 to 31 at reset | set to the ROM fonts, so a display list can use them directly; 25 to 31 are `BILINEAR` (observed) |
 | `SCISSOR_SIZE` at reset | 2048 × 2048 |
 | A list without `DISPLAY` | ends at the end of `RAM_DL`; unknown opcodes run as `NOP`; a list that loops is cut after 16 384 commands on a line |
 
@@ -71,12 +71,18 @@ The FT812 as the FT81x datasheet and programming guide describe it, and as the c
 | Point | Choice |
 |---|---|
 | Where a pixel is sampled | at its integer position (observed) |
-| Antialiasing of points, lines, rectangles | a measured coverage table; a few pixels of slanted lines near whole 1/16 positions may differ by one step |
-| Edge strips | not antialiased; one pixel at the top vertex of an `EDGE_STRIP_L` may differ |
+| Antialiasing of points, lines, rectangles | a measured coverage table; about 3 % of the soft-edge pixels of a slanted line may differ by one step (at most 16 of 255 levels) |
+| Edge strips | not antialiased; one span per line; one or two lines in a thousand of a slanted edge may differ by one pixel |
 | `BILINEAR` | samples at x' itself, no half-texel offset (observed) |
 | Widening n-bit channels | bit replication (L4 x → 17x), so full white stays full white |
 | 8-bit products (color, blend) | `(a × b + 127) / 255` |
+| Stencil `INCR` / `DECR` | wrap round: 255 + 1 = 0 (observed); the guide refers to OpenGL's definition, where they stop |
 | Stencil operations 6 and 7 | keep the value (observed) |
+| `REPEAT` | masks the coordinate with side − 1 (observed); the guide asks for sides that are powers of two |
+| `TEXT8X8`, `TEXTVGA` layout height | in rows of characters (observed) |
+| `BARGRAPH` | has neither top nor bottom, whatever its layout's height (observed) |
+| Tag buffer | a line starts at 255: what `REG_TAG` reads where a list writes no tag (observed) |
+| `REG_TAG_X` / `REG_TAG_Y` in portrait | swapped with the axes (observed) |
 | `BITMAP_SIZE` / `BITMAP_LAYOUT` | leave the `_H` high bits as they are |
 | `REG_CSPREAD` at line edges | a pixel without a neighbour keeps its own red / blue |
 

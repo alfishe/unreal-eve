@@ -75,8 +75,7 @@ constexpr uint64_t kInterruptArm = 109; // + the muldiv
 constexpr uint64_t kTrack = 166;
 constexpr uint64_t kTrackFirst = 896;
 constexpr uint32_t kTrackParameters = 3;
-constexpr uint64_t kTrackResumeLeft = 166; // it reads its parameters at the end
-constexpr uint64_t kTrackFirstResumeLeft[kTrackParameters] = {233, 207, 180};
+constexpr uint64_t kTrackResumeLeft[kTrackParameters] = {143, 117, 90}; // it reads its parameters at the end
 
 // CMD_SCALE: the firmware keeps the inverse (screen -> bitmap) matrix and takes 1/sx and
 // 1/sy with its muldiv(0x10000, 0x10000, s).
@@ -112,7 +111,8 @@ uint64_t RotateClocks(uint32_t angle)
 
 // CMD_SETROTATE: the firmware turns the touch transform from the old orientation
 // (REG_ROTATE) to the new one; [old][new].
-constexpr uint32_t kRotations = 8;
+constexpr uint32_t kRotations = 8, kPortraitBit = 2;
+constexpr uint64_t kSetrotateUndone = 33, kSetrotatePortraitUndone = 56;
 constexpr uint16_t kSetrotateClocks[kRotations][kRotations] = {
     {123, 301, 268, 268, 212, 212, 179, 357}, {301, 123, 268, 268, 212, 212, 357, 179},
     {268, 268, 235, 413, 357, 179, 324, 324}, {268, 268, 413, 235, 179, 357, 324, 324},
@@ -212,6 +212,7 @@ constexpr uint64_t kMemwriteEmpty = 121;     // + 1 in byte mode
 constexpr uint64_t kMemwriteFirst = 144;   // the command and its first data word
 constexpr uint64_t kMemwriteWord = 42;
 constexpr uint64_t kMemwriteWordTail = 19;
+constexpr uint64_t kMemwriteWaitExit = 62; // from a word's arrival to its publication
 constexpr uint64_t kMemwriteByteWord = 87;
 constexpr uint64_t kMemwriteByteTail = 45;
 constexpr uint64_t kMemwriteTailByte = 5;
@@ -746,7 +747,7 @@ constexpr ResumeSplit kResumeSplits[] = {
     {kCmdInterrupt, false, 1, {15}},       {kCmdBgcolor, false, 1, {15}},
     {kCmdFgcolor, false, 1, {15}},         {kCmdGradcolor, false, 1, {15}},
     {kCmdSetbase, false, 1, {15}},         {kCmdSetscratch, false, 1, {15}},
-    {kCmdSetrotate, false, 1, {33}},       {kCmdMemset, false, 3, {15, 41, 67}},
+    {kCmdMemset, false, 3, {15, 41, 67}},
     {kCmdMemzero, false, 2, {15, 41}},     {kCmdMemcpy, false, 3, {15, 41, 68}},
     {kCmdAppend, false, 2, {15, 49}},      {kCmdTranslate, false, 2, {15, 41}},
     {kCmdScale, false, 2, {15, 41}},       {kCmdRotate, false, 1, {15}},
@@ -883,7 +884,20 @@ uint64_t ResumeCharge(EveChip& chip, uint32_t command, uint64_t charge, bool& kn
         return charge > chip.resumeClocks ? charge - chip.resumeClocks : 0;
     if (mark == kResumeLeft)
         return std::min(charge, chip.resumeClocks);
+    if (command == kCmdMemwrite && chip.state.timing.stall == kMemwriteDataWait)
+    {
+        // The word is published this long after it comes; not before its usual time
+        const uint64_t waited = chip.state.totalClocks - chip.waitBegan;
+        return charge > waited + kMemwriteWaitExit ? charge - waited : kMemwriteWaitExit;
+    }
     const uint32_t paramsRead = chip.state.timing.stall - 1u;
+    if (command == kCmdSetrotate)
+    {
+        // It has turned the old orientation back (more to do for a portrait one) before it
+        // reads the new one
+        const uint64_t before = kSetrotateUndone + ((RegGet(chip, Reg::Rotate) & kPortraitBit) ? kSetrotatePortraitUndone : 0);
+        return charge > before ? charge - before : 0;
+    }
     uint64_t gone = 0;
     if (StringResumeGone(command, chip.state.copro.params, paramsRead, gone))
         return charge > gone ? charge - gone : 0;
@@ -957,9 +971,10 @@ uint64_t FirmwareStartClocks(EveChip& chip)
     {
         const bool ready = chip.state.timing.trackerReady != 0;
         chip.state.timing.trackerReady = 1;
-        // The first one clears the tracker table before it reads its parameters
+        // The first one clears the tracker table before it reads its parameters: its wait for
+        // them already polls the trackers, which this model does not count yet
         for (uint32_t i = 0; i < kTrackParameters; ++i)
-            ResumeMark(chip, i, kResumeLeft, ready ? kTrackResumeLeft : kTrackFirstResumeLeft[i]);
+            ResumeMark(chip, i, kResumeLeft, kTrackResumeLeft[i] + (ready ? 0 : kDlstartTrackers));
         return ready ? kTrack : kTrackFirst;
     }
     case kCmdSetrotate:

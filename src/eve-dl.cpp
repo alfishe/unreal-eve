@@ -71,6 +71,26 @@ uint32_t LineBudget(const EveChip& chip)
     return budget;
 }
 
+// The logical line and column of the point REG_TAG answers for. With the axes swapped by
+// REG_ROTATE, REG_TAG_X and REG_TAG_Y are swapped too (observed).
+uint32_t TagLine(const EveChip& chip)
+{
+    return RegGet(chip, kTagPointRotates && Portrait(chip) ? Reg::TagX : Reg::TagY);
+}
+
+uint32_t TagColumn(const EveChip& chip)
+{
+    return RegGet(chip, kTagPointRotates && Portrait(chip) ? Reg::TagY : Reg::TagX);
+}
+
+// REG_TAG: the tag buffer at (REG_TAG_X, REG_TAG_Y) of the drawn frame.
+void UpdateTag(EveChip& chip, const LineRun& run, uint32_t logicalLine)
+{
+    const uint32_t column = TagColumn(chip);
+    if (logicalLine == TagLine(chip) && column < run.width)
+        RegSet(chip, Reg::Tag, run.tag[column]);
+}
+
 void PrepareRun(EveChip& chip, LineRun& run, uint32_t logicalLine, bool firstLine, bool probe = false)
 {
     run.chip = &chip;
@@ -83,7 +103,7 @@ void PrepareRun(EveChip& chip, LineRun& run, uint32_t logicalLine, bool firstLin
     run.bilinear = chip.lineBilinear.get();
     run.savedCount = 0;
     run.recording = nullptr;
-    run.tagLive = probe || logicalLine == RegGet(chip, Reg::TagY);
+    run.tagLive = probe || logicalLine == TagLine(chip);
     run.keepLine = -1;
     run.pixelsKept = false;
     run.remembered = false;
@@ -103,11 +123,11 @@ void PrepareRun(EveChip& chip, LineRun& run, uint32_t logicalLine, bool firstLin
         ContextDefaults(run.ctx);
     else
         run.ctx = chip.state.context;
-    // At the start of each line the buffers hold color 0 with alpha 0, stencil 0, tag 0.
+    // At the start of each line the buffers hold color 0 with alpha 0, stencil 0, tag 255.
     std::memset(run.color, 0, static_cast<size_t>(run.width) * kChannels);
     std::memset(run.stencil, 0, run.width);
     if (run.tagLive)
-        std::memset(run.tag, 0, run.width);
+        std::memset(run.tag, kTagAtLineStart, run.width);
 }
 
 void FinishRun(EveChip& chip, const LineRun& run, uint32_t screenLine)
@@ -138,6 +158,7 @@ void DrawPortraitFrame(EveChip& chip)
         PrepareRun(chip, run, line, line == 0);
         ExecuteLine<LineMode::Draw>(run);
         FinishRun(chip, run, line < kMaxLines ? line : 0);
+        UpdateTag(chip, run, line);
         OutputPortraitLine(chip, line, run.color, run.width);
     }
 }
@@ -163,7 +184,7 @@ bool KeepLine(EveChip& chip, uint32_t screenLine, uint32_t logicalLine)
     if constexpr (!kLinePlanUsable)
         return false;
     if (!chip.lineKeepEnabled || !chip.linePlanEnabled || screenLine >= kMaxLines ||
-        logicalLine == RegGet(chip, Reg::TagY) || !LineInputsUnchanged(chip, chip.lineKept[screenLine]))
+        logicalLine == TagLine(chip) || !LineInputsUnchanged(chip, chip.lineKept[screenLine]))
         return false;
     std::memcpy(chip.state.handles, chip.linePlan->endHandles, sizeof(chip.state.handles));
     if (chip.lineCosts[screenLine].overflow)
@@ -208,13 +229,7 @@ void DrawVisibleLine(EveChip& chip, uint32_t screenLine)
     Profile().lines.nanos += ProfileNow() - lineStart;
 #endif
     FinishRun(chip, run, screenLine);
-    // REG_TAG: the tag buffer at (REG_TAG_X, REG_TAG_Y) of the drawn frame.
-    if (logicalLine == RegGet(chip, Reg::TagY))
-    {
-        const uint32_t tagX = RegGet(chip, Reg::TagX);
-        if (tagX < run.width)
-            RegSet(chip, Reg::Tag, run.tag[tagX]);
-    }
+    UpdateTag(chip, run, logicalLine);
     if (!run.pixelsKept)
     {
         OutputLine(chip, screenLine, run.color, run.width, mirrorX);
@@ -1050,7 +1065,10 @@ void DrawingReset(EveChip& chip)
         h = BitmapHandle{};
     if (kRomFontHandlesAtReset && chip.romImage != nullptr)
         for (uint32_t handle = kFirstFontHandle; handle < kHandleCount; ++handle)
+        {
             LoadRomFontHandle(chip, handle, handle);
+            chip.state.handles[handle].filter = handle >= kFirstBilinearFontAtReset ? 1 : 0;
+        }
     ContextDefaults(chip.state.context);
     DrawingInvalidate(chip);
 }

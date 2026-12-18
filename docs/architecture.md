@@ -45,7 +45,7 @@ Each line's cost - display list commands executed plus fill clocks per primitive
 ### 3.2 The primitives
 
 - **Points, lines and rectangles** are antialiased with a coverage table measured on the chip: by radius and by the pixel's distance to the shape's core, in 1/16 pixel. Pixels are sampled at integer positions, as the chip does.
-- **Edge strips** are not antialiased; the edge position is truncated to whole pixels with the chip's fill rule.
+- **Edge strips** are not antialiased; each fills one span per line, its edge at whole pixels.
 - **Bitmaps** support every FT812 format (`ARGB1555` ... `PALETTED8`, `L2`, `TEXT8X8`, `TEXTVGA`, `BARGRAPH`), cells, the 8.8 / 15.8 transform, `NEAREST` and `BILINEAR` (sampled at x' itself, no half-texel offset), `BORDER` and `REPEAT`.
 - The **per-pixel pipeline** applies scissor, alpha test, stencil test and update, blend (the six factors, products rounded as `(a × b + 127) / 255`), color mask and tag, in the chip's order.
 

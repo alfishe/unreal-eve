@@ -5,6 +5,7 @@
 // and the pixel's distance to the shape's core, and scales COLOR_A.
 #include "eve-render.h"
 
+#include <algorithm>
 #include <cmath>
 #include <initializer_list>
 #include <utility>
@@ -92,15 +93,9 @@ uint32_t IntSqrt(uint64_t value)
     return static_cast<uint32_t>(root);
 }
 
-int64_t FloorDivide(int64_t value, int64_t divisor) // divisor > 0
-{
-    const int64_t q = value / divisor;
-    return (value % divisor != 0 && value < 0) ? q - 1 : q;
-}
-
-// Distance (1/16 pixel, rounded down) from p to the segment ab as the chip measures it: the
-// foot of the perpendicular is rounded down to whole 1/16 units first (a few pixels where
-// the foot lies next to a whole unit may still differ from the chip).
+// Distance (1/16 pixel, rounded down) from p to the segment ab: the foot of the perpendicular
+// is first rounded toward a to whole 1/16 units (observed). The chip's own division may put a
+// few soft-edge pixels of a slanted line one unit away.
 uint32_t SegmentDistance(int64_t px, int64_t py, int64_t ax, int64_t ay, int64_t bx, int64_t by)
 {
     const int64_t qx = px - ax, qy = py - ay;
@@ -111,8 +106,8 @@ uint32_t SegmentDistance(int64_t px, int64_t py, int64_t ax, int64_t ay, int64_t
     {
         int64_t dot = qx * dx + qy * dy;
         dot = dot < 0 ? 0 : (dot > length2 ? length2 : dot);
-        fx = FloorDivide(dot * dx, length2);
-        fy = FloorDivide(dot * dy, length2);
+        fx = dot * dx / length2;
+        fy = dot * dy / length2;
     }
     const int64_t ex = qx - fx, ey = qy - fy;
     return IntSqrt(static_cast<uint64_t>(ex * ex + ey * ey));
@@ -270,54 +265,50 @@ void DrawRect(LineRun& run, const Vertex& a, const Vertex& b)
     edge(innerEnd, last);
 }
 
+// The four edge strips: not antialiased, one span per line (observed). The segment's x on the line's top, in whole 1/16 pixels rounded toward its first
+// vertex, gives the edge's pixel. R and L fill from it to the side of the screen, on the lines
+// the segment spans; A and B fill the columns the segment spans, and on the lines above (A) or
+// below (B) it all of them.
 template <LineMode Mode>
 void DrawEdge(LineRun& run, const Vertex& a, const Vertex& b, uint8_t primitive)
 {
-    // Not antialiased: the edge is truncated to whole pixels and a pixel is filled when its
-    // far side reaches it (kEdgeStripHard).
-    const double y = PixelCenter(static_cast<int32_t>(run.y));
-    if (primitive == kPrimEdgeStripR || primitive == kPrimEdgeStripL)
+    const int64_t y = static_cast<int64_t>(run.y) * kSubpixel;
+    const int64_t dx = static_cast<int64_t>(b.x) - a.x, dy = static_cast<int64_t>(b.y) - a.y;
+    const int32_t left = std::min(a.x, b.x) >> kSubpixelShift, right = std::max(a.x, b.x) >> kSubpixelShift;
+    const bool above = y < std::min(a.y, b.y), below = y >= std::max(a.y, b.y);
+    int32_t first = left, last = right; // the segment's columns
+    if (above || below)
     {
-        // The segment's x on this line; half-open in y so joined segments do not overlap.
-        const double ylo = a.y < b.y ? a.y : b.y, yhi = a.y < b.y ? b.y : a.y;
-        if (y < ylo || y >= yhi)
+        if (!(above && primitive == kPrimEdgeStripA) && !(below && primitive == kPrimEdgeStripB))
             return;
-        const double edge = a.x + (b.x - a.x) * (y - a.y) / (static_cast<double>(b.y) - a.y);
-        const int32_t edgePixel = static_cast<int32_t>(std::floor(edge / kSubpixel));
-        int32_t first = primitive == kPrimEdgeStripR ? edgePixel - 1 : 0;
-        int32_t last = primitive == kPrimEdgeStripR ? static_cast<int32_t>(run.width) : edgePixel;
-        if (!ScissorSpan(run, first, last))
-            return;
-        CountFill(run, first, last);
-        if (run.chip->rasterSpanFill)
-            ShadeCoveredSpan<Mode>(run, first, last, kChannelMax);
-        else
-            for (int32_t x = first; x < last; ++x)
-                ShadeCovered<Mode>(run, x, kChannelMax);
-        return;
     }
-    // Above / below: a pixel is filled when its sample is on the fill side of the segment
-    // or on it, the segment half-open in x. EDGE_STRIP_B is sampled at the pixel's corner
-    // and EDGE_STRIP_A half a pixel to the right, as the chip does.
-    const bool above = primitive == kPrimEdgeStripA;
-    const double sampleOffset = above ? kSubpixel / 2.0 : 0;
-    const double xlo = a.x < b.x ? a.x : b.x, xhi = a.x < b.x ? b.x : a.x;
-    int32_t first = static_cast<int32_t>(std::ceil((xlo - sampleOffset - kPixelCenter) / kSubpixel));
-    int32_t last = static_cast<int32_t>(std::ceil((xhi - sampleOffset - kPixelCenter) / kSubpixel));
+    else
+    {
+        const int32_t edge = static_cast<int32_t>((a.x + dx * (y - a.y) / dy) >> kSubpixelShift);
+        const bool down = (dx > 0) == (dy > 0); // the segment goes down to the right
+        if (primitive == kPrimEdgeStripR)
+        {
+            first = std::min(edge, right - 1);
+            last = static_cast<int32_t>(run.width);
+        }
+        else if (primitive == kPrimEdgeStripL)
+        {
+            first = 0;
+            last = std::min(edge, right - 1);
+        }
+        else if ((primitive == kPrimEdgeStripA) == down)
+            first = edge;
+        else
+            last = edge;
+    }
     if (!ScissorSpan(run, first, last))
         return;
-    int32_t covered = 0;
-    for (int32_t x = first; x < last; ++x)
-    {
-        const double px = PixelCenter(x) + sampleOffset;
-        const double edge = a.y + (b.y - a.y) * (px - a.x) / (static_cast<double>(b.x) - a.x);
-        if (above ? y <= edge : y >= edge)
-        {
-            ++covered;
+    CountFill(run, first, last);
+    if (run.chip->rasterSpanFill)
+        ShadeCoveredSpan<Mode>(run, first, last, kChannelMax);
+    else
+        for (int32_t x = first; x < last; ++x)
             ShadeCovered<Mode>(run, x, kChannelMax);
-        }
-    }
-    CountFill(run, 0, covered);
 }
 
 template void DrawPoint<LineMode::Draw>(LineRun&, const Vertex&);

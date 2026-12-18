@@ -257,6 +257,8 @@ uint64_t FirmwareClockClocks(uint32_t options);
 uint64_t FirmwareToggleClocks(bool flat, bool separated, uint32_t length, uint32_t offLength, uint32_t onLength,
                               uint32_t glyphsOutside);
 uint64_t TimerClocksLeft(const EveChip& chip); // until the CMD_INTERRUPT timer is due (eve-copro.cpp)
+// NoteParameterWait: CMD_MEMWRITE waits for a data word after its first (more than its header's 3 words).
+constexpr uint32_t kMemwriteDataWait = 4;
 // CMD_MEMWRITE: a data word fetched (REG_CMD_READ moves); `last` charges the tail too.
 void ChargeMemwriteWord(EveChip& chip, uint32_t wordIndex, bool last);
 bool FirmwarePublishesEachWord(uint32_t code);     // REG_CMD_READ moves per data word

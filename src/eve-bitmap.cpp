@@ -204,39 +204,55 @@ Rgba Texel(const LineRun& run, const BitmapHandle& h, uint32_t base, uint32_t st
     case kFormatTextVga:
     {
         // A set glyph pixel takes the VGA color of the attribute's low nibble, opaque; the
-        // rest is transparent; the high nibble has no effect.
-        constexpr uint32_t kForegroundMask = 0xF;
+        // others that of the high nibble, transparent: seen only with a blend function that
+        // does not use the source's alpha (observed).
+        constexpr uint32_t kColorMask = 0xF, kBackgroundShift = 4;
         const uint32_t cell = base + (y / kTextVgaHeight) * stride + (x / kTextCell) * kTextVgaCellBytes;
         const uint32_t character = ReadByte(chip, cell);
         const Rgba glyph = Glyph(chip, kFont8x16, character, x % kTextCell, y % kTextVgaHeight, kTextVgaHeight);
-        return glyph.a != 0 ? VgaColor(ReadByte(chip, cell + 1) & kForegroundMask) : kTransparent;
+        const uint32_t attribute = ReadByte(chip, cell + 1);
+        Rgba color = VgaColor((glyph.a != 0 ? attribute : attribute >> kBackgroundShift) & kColorMask);
+        color.a = glyph.a;
+        return color;
     }
     case kFormatBargraph:
-        // Opaque if the byte at x is less than y [PG §4.7].
-        return ReadByte(chip, base + x) < y ? Luminance(kChannelMax) : kTransparent;
+        // Opaque if the byte at x is less than y (programming guide).
+        return Luminance(ty > static_cast<int32_t>(ReadByte(chip, base + x)) ? kChannelMax : 0);
     default:
         return kTransparent;
     }
+}
+
+// REPEAT: the coordinate's low bits. The programming guide wants a power of two for the
+// layout's side; with any other the texels that the mask leaves out are never seen (observed).
+template <typename Coordinate>
+Coordinate Repeat(Coordinate value, int32_t side)
+{
+    return value & (side - 1);
 }
 
 // Texel with the wrap mode applied; BORDER outside the layout is transparent.
 Rgba WrappedTexel(const LineRun& run, const BitmapHandle& h, uint32_t base, uint32_t stride, uint32_t layoutWidth,
                   uint32_t layoutHeight, int32_t tx, int32_t ty)
 {
-    // A BARGRAPH bitmap is 256 texels high whatever its layout says.
-    constexpr uint32_t kBargraphHeight = 256;
-    if (h.format == kFormatBargraph)
-        layoutHeight = kBargraphHeight;
+    // The text formats count their layout's height in rows of characters; a BARGRAPH has
+    // neither top nor bottom (nor does it repeat), whatever its layout says (observed).
+    if (h.format == kFormatText8x8)
+        layoutHeight *= kText8x8Height;
+    else if (h.format == kFormatTextVga)
+        layoutHeight *= kTextVgaHeight;
     if (layoutWidth == 0 || layoutHeight == 0)
         return kTransparent;
     const int32_t w = static_cast<int32_t>(layoutWidth);
     const int32_t hgt = static_cast<int32_t>(layoutHeight);
     if (h.wrapX)
-        tx = ((tx % w) + w) % w;
+        tx = Repeat(tx, w);
     else if (tx < 0 || tx >= w)
         return kTransparent;
+    if (h.format == kFormatBargraph)
+        return Texel(run, h, base, stride, tx, ty);
     if (h.wrapY)
-        ty = ((ty % hgt) + hgt) % hgt;
+        ty = Repeat(ty, hgt);
     else if (ty < 0 || ty >= hgt)
         return kTransparent;
     return Texel(run, h, base, stride, tx, ty);
@@ -470,7 +486,7 @@ void DecodeSpanWith(uint32_t* out, uint32_t count, int64_t sx, int64_t a, int32_
         for (uint32_t i = 0; i < count; ++i, sx += a)
         {
             int32_t tx = static_cast<int32_t>(sx >> kFixedShift);
-            tx = ((tx % width) + width) % width;
+            tx = Repeat(tx, width);
             out[i] = fetch(static_cast<uint32_t>(tx));
         }
         return;
@@ -623,7 +639,7 @@ void DecodeColumns(uint32_t* out, int64_t lo, uint32_t n, int32_t width, bool wr
     {
         int64_t col = lo + c;
         if (wrapX)
-            col = ((col % width) + width) % width;
+            col = Repeat(col, width);
         else if (col < 0 || col >= width)
         {
             out[c] = 0;
@@ -669,7 +685,7 @@ bool DrawBitmapBilinearFast(LineRun& run, const BitmapHandle& h, uint32_t base, 
     {
         int32_t r = ty + k;
         if (h.wrapY)
-            r = ((r % rows) + rows) % rows;
+            r = Repeat(r, rows);
         else if (r < 0 || r >= rows)
         {
             std::memset(columns[k], 0, n * sizeof(uint32_t));
@@ -744,14 +760,14 @@ bool DrawBitmapAffineFast(LineRun& run, const BitmapHandle& h, uint32_t base, ui
             int32_t tx = static_cast<int32_t>(sx >> kFixedShift);
             int32_t ty = static_cast<int32_t>(sy >> kFixedShift);
             if (wrapX)
-                tx = ((tx % width) + width) % width;
+                tx = Repeat(tx, width);
             else if (tx < 0 || tx >= width)
             {
                 texels[i] = 0;
                 continue;
             }
             if (wrapY)
-                ty = ((ty % rows) + rows) % rows;
+                ty = Repeat(ty, rows);
             else if (ty < 0 || ty >= rows)
             {
                 texels[i] = 0;
@@ -801,7 +817,7 @@ bool DrawBitmapFast(LineRun& run, const BitmapHandle& h, uint32_t base, uint32_t
     int32_t ty = static_cast<int32_t>(sy >> kFixedShift);
     const int32_t layoutRows = static_cast<int32_t>(layoutHeight);
     if (h.wrapY)
-        ty = ((ty % layoutRows) + layoutRows) % layoutRows;
+        ty = Repeat(ty, layoutRows);
     const uint32_t bpp = BitsPerPixel(h.format);
     const uint64_t rowStart = static_cast<uint64_t>(base) + static_cast<uint64_t>(ty) * stride;
     const uint64_t rowBytes = (static_cast<uint64_t>(layoutWidth) * bpp + kBitsPerByte - 1) / kBitsPerByte;

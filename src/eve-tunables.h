@@ -110,6 +110,9 @@ constexpr uint32_t kBilinearPalettedPixelsPerClock = 2;
 // reset (true) or only when the coprocessor draws text. Not settled by the documents; at
 // reset lets a display list use the ROM fonts directly.
 constexpr bool kRomFontHandlesAtReset = true;
+// After reset the handles from this one on are BILINEAR (observed when they are scaled);
+// CMD_ROMFONT makes a handle NEAREST. Not settled by the documents.
+constexpr uint32_t kFirstBilinearFontAtReset = 25;
 // SCISSOR_SIZE initial value 2048 x 2048 (programming guide; its context table says HSIZE).
 constexpr uint32_t kScissorInitialSize = 2048;
 // A list that loops (JUMP back) is cut after this many commands on one line; the
@@ -124,11 +127,7 @@ constexpr uint32_t kMaxCommandsPerLine = 8 * 2048;
 constexpr int32_t kPixelCenter = 0;
 // Antialiased points, lines and rectangles: the coverage table of eve-aa-table.cpp, by
 // radius and distance.
-// Edge strips are not antialiased; the edge position is truncated to whole pixels and a
-// pixel is filled when its far side (x + 1, y + 1) reaches it (an edge at 100.0...100.94
-// fills from pixel 99). EDGE_STRIP_A / B: see DrawEdge. One pixel at the top vertex of an
-// EDGE_STRIP_L may still differ from the chip.
-constexpr bool kEdgeStripHard = true;
+// Edge strips: see DrawEdge.
 // Expansion of n-bit channels to 8 bits by bit replication (L4 x -> x * 17, 5-bit
 // x -> (x << 3) | (x >> 2)); false = shift left only. Not settled by the documents;
 // replication gives full white.
@@ -136,6 +135,13 @@ constexpr bool kExpandByReplication = true;
 // Product of two 8-bit values (colour modulation, blend factors):
 // true = (a x b + 127) / 255, false = (a x (b + 1)) >> 8. Not settled by the documents.
 constexpr bool kMultiplyRoundDiv255 = true;
+// The tag buffer where a line's list neither clears nor draws it (observed).
+constexpr uint8_t kTagAtLineStart = 255;
+// REG_TAG_X / Y are the screen's when REG_ROTATE swaps the axes (observed).
+constexpr bool kTagPointRotates = true;
+// INCR past 255 and DECR below 0 wrap round (observed); the programming guide refers to
+// OpenGL's definition, where they stop.
+constexpr bool kStencilCountWraps = true;
 // Stencil ops 6 and 7 (INCR_WRAP / DECR_WRAP in some SDK headers) keep the value
 // (observed).
 constexpr bool kStencilWrapOps = false;

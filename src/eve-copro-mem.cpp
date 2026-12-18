@@ -479,8 +479,8 @@ StepPlan MemPlan(EveChip& chip)
             units = kRingWordBytes; // the firmware moves REG_CMD_READ after every data word
         if (units == 0)
         {
-            if (c.done == 0) // the firmware waits for the first data word with the header read
-                NoteParameterWait(chip, kMemwriteHeaderWords);
+            // The firmware waits for the first data word with the header read
+            NoteParameterWait(chip, c.done == 0 ? kMemwriteHeaderWords : kMemwriteDataWait);
             c.phase = EVE_COPRO_WAITING_DATA;
             return NotReady();
         }
