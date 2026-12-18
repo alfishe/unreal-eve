@@ -735,7 +735,7 @@ bool QueueGauge(EveChip& chip)
 
 // The firmware's a * b / c: a signed 64-bit product of |a| and |b|, divided by |c| in 32
 // shift-and-subtract steps (a zero c sets every quotient bit), the sign put back.
-int32_t FirmwareMulDiv(int32_t a, int32_t b, int32_t c)
+int32_t MulDivValue(int32_t a, int32_t b, int32_t c)
 {
     const auto magnitude = [](int32_t v) { return v < 0 ? static_cast<uint32_t>(0) - static_cast<uint32_t>(v) : static_cast<uint32_t>(v); };
     int64_t product = static_cast<int64_t>(static_cast<int32_t>(magnitude(a))) * static_cast<int32_t>(magnitude(b));
@@ -786,7 +786,7 @@ bool QueueClock(EveChip& chip)
     };
     const auto turn = [&](int32_t a, int32_t period) {
         clocks += FirmwareMulDivRun(a, kClockTurn, period).clocks;
-        return FirmwareMulDiv(a, kClockTurn, period);
+        return MulDivValue(a, kClockTurn, period);
     };
     const auto hand = [&](Words& out, int32_t width, int32_t length, int32_t period) {
         out << Dl(kOpLineWidth, static_cast<uint32_t>(part(width)) & kLineWidthMask) << Vertex(cx, cy)
@@ -854,7 +854,7 @@ constexpr uint32_t kDlswapFrame = 2;
 int32_t SpinnerLength(const EveChip& chip, int32_t percent)
 {
     const uint32_t side = (RegGet(chip, Reg::Rotate) & kRotateSwapsSides) ? RegGet(chip, Reg::Hsize) : RegGet(chip, Reg::Vsize);
-    const uint32_t length = static_cast<uint32_t>(FirmwareMulDiv(percent, static_cast<int32_t>(side), kSpinnerPercent));
+    const uint32_t length = static_cast<uint32_t>(MulDivValue(percent, static_cast<int32_t>(side), kSpinnerPercent));
     return static_cast<int32_t>(length << (chip.state.animation.scale & kSpinnerScaleMask));
 }
 
@@ -883,7 +883,7 @@ constexpr int32_t kScreensaverReach = 6;
 int32_t ScreensaverAxis(const EveChip& chip, uint32_t side, int32_t rate, int32_t period)
 {
     const int32_t middle = static_cast<int32_t>(side) * kScreensaverReach;
-    const int32_t angle = FirmwareMulDiv(static_cast<int32_t>(RegGet(chip, Reg::Frames)), rate, period);
+    const int32_t angle = MulDivValue(static_cast<int32_t>(RegGet(chip, Reg::Frames)), rate, period);
     return middle + Polar(chip, middle, angle, false);
 }
 
@@ -987,7 +987,7 @@ void SketchFrame(EveChip& chip, bool line)
     if (s.rate != 0)
     {
         const uint32_t clocks = ClockNow(chip) - s.lastClock;
-        step = FirmwareMulDiv(kSketchOne, static_cast<int32_t>(RegGet(chip, Reg::Frequency)),
+        step = MulDivValue(kSketchOne, static_cast<int32_t>(RegGet(chip, Reg::Frequency)),
                               static_cast<int32_t>(clocks * s.rate));
     }
     step = step > kSketchSmallestStep ? step : kSketchSmallestStep;

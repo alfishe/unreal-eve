@@ -322,7 +322,7 @@ FirmwareGradient FirmwareGradientRun(int32_t x0, int32_t y0, int32_t x1, int32_t
     int32_t px[kPoints] = {x0, x1, x0 - dy};
     const int32_t py[kPoints] = {y0, y1, y0 + dx};
     const int32_t u[kPoints] = {kRampLeft, kRampRight, kRampLeft};
-    auto next = [](int i, int k) { return (i + k) % kPoints; };
+    const auto next = [&](int i, int k) { return (i + k) % kPoints; };
     uint32_t det = 0, numA = 0, numB = 0;
     for (int i = 0; i < kPoints; ++i)
     {

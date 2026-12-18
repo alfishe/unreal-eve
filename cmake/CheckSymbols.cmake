@@ -45,7 +45,7 @@ foreach(line ${lines})
         continue()
     endif()
     # Registrations a sanitizer build adds to every object (-fsanitize=address).
-    if(plain MATCHES "^_*(asan|ubsan|sanitizer)_")
+    if(plain MATCHES "^_*(odr_)?(asan|ubsan|sanitizer)_")
         continue()
     endif()
     # MinGW reference pointers to imported data (".refptr.<symbol>").

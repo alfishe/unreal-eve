@@ -335,7 +335,6 @@ uint32_t Luma(uint32_t r, uint32_t g, uint32_t b)
 void BuildPalette(EveChip& chip, uint32_t ptr, uint32_t entries, uint32_t alphas, bool argb4)
 {
     constexpr uint32_t kEntryBytes = 2;
-    constexpr uint32_t kHalfMask = ~1u;
     constexpr uint32_t kOpaque = 0xF000, kRedTop = 0xF000, kGreenTop = 0x780, kBlueTop = 0x1F;
     constexpr uint32_t kRedShift = 4, kGreenShift = 3, kBlueShift = 1;
     constexpr uint32_t kColorBits = 0xFFF, kAlphaTop = 0xF0, kAlphaShift = 8;
@@ -350,6 +349,7 @@ void BuildPalette(EveChip& chip, uint32_t ptr, uint32_t entries, uint32_t alphas
         bytes[address + 1 - base] = static_cast<uint8_t>(v >> kBitsPerByte);
     };
     const auto read16 = [&bytes, base](uint32_t address) {
+        constexpr uint32_t kHalfMask = ~1u;
         const uint32_t at = (address & kHalfMask) - base;
         return static_cast<uint32_t>(bytes[at]) | (static_cast<uint32_t>(bytes[at + 1]) << kBitsPerByte);
     };
