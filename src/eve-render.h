@@ -328,6 +328,10 @@ bool ScissorSpan(const LineRun& run, int32_t& first, int32_t& last);
 uint32_t LogicalLine(const EveChip& chip, uint32_t screenLine, bool& mirrorX);
 void OutputLine(EveChip& chip, uint32_t screenLine, const uint8_t* color, uint32_t width, bool mirrorX);
 bool Portrait(const EveChip& chip);           // REG_ROTATE swaps the axes
+// The touch engine (eve-touch.cpp): the touch's point as a logical line and column, when
+// held; the scan's lookup of its tag.
+bool TouchTagPoint(const EveChip& chip, uint32_t& line, uint32_t& column);
+void TouchTagLooked(EveChip& chip, uint8_t tag);
 // A logical line of a portrait orientation into its screen column.
 void OutputPortraitLine(EveChip& chip, uint32_t logicalLine, const uint8_t* color, uint32_t width);
 

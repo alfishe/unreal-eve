@@ -25,6 +25,7 @@ enum class CommandKind : uint8_t
     Media,     // eve-copro-media.cpp
     Widget,    // eve-copro-widgets.cpp
     Logo,      // eve-copro-logo.cpp
+    Calibrate, // eve-copro-calibrate.cpp
     NoEffect,  // touch related: completes without effect
     Hang,      // never completes (CMD_HAMMERAUX)
     HangInPlace // never completes, REG_CMD_READ stays on its code (CMD_EXECUTE)
@@ -74,10 +75,10 @@ constexpr CommandTable BuildCommandTable()
     set(kCmdAppend, 2, CommandKind::Memory);
     set(kCmdInflate, 1, CommandKind::Memory);
     set(kCmdGetptr, 1, CommandKind::Memory);
-    set(kCmdCalibrate, 1, CommandKind::NoEffect);
-    set(kCmdTrack, 3, CommandKind::NoEffect);
+    set(kCmdCalibrate, 1, CommandKind::Calibrate);
+    set(kCmdTrack, 3, CommandKind::Core);
     // FT80x layout: six points, six targets, result. Not in the FT81x PG.
-    set(kCmdTouchTransform, 13, CommandKind::NoEffect);
+    set(kCmdTouchTransform, 13, CommandKind::Core);
     // Undocumented codes, as the coprocessor ROM runs them: these complete without effect
     // (parameters, if any, unknown: none taken); CMD_HAMMERAUX hangs past its code,
     // CMD_EXECUTE hangs on its code; 0x45, 0x46, 0x4E, 0x50, 0x80 fault. Every other
@@ -344,7 +345,7 @@ bool CoreBegin(EveChip& chip)
         chip.state.animation.kind = kAnimationNone; // the firmware's cold start stops the hook too
         SketchReset(chip);
         chip.state.timer.armed = 0;
-        chip.state.timing.trackerReady = 0;
+        TrackersOff(chip);
         return true;
     case kCmdSetbase:
         c.numberBase = c.params[0];
@@ -358,10 +359,17 @@ bool CoreBegin(EveChip& chip)
         WriteRingResult(chip, 2, c.imageHeight);
         return true;
     case kCmdSetrotate:
+        RotateTouchTransform(chip, RegGet(chip, Reg::Rotate), c.params[0]);
         WriteRegister32(chip, Reg::Rotate, c.params[0]);
         return true;
     case kCmdInterrupt:
         ArmInterrupt(chip, c.params[0]);
+        return true;
+    case kCmdTrack:
+        TrackCommand(chip);
+        return true;
+    case kCmdTouchTransform:
+        TouchTransformCommand(chip);
         return true;
     default:
         return false; // DLSTART: a planned step
@@ -418,6 +426,8 @@ bool BeginCommand(EveChip& chip)
         return WidgetBegin(chip);
     case CommandKind::Logo:
         return LogoBegin(chip);
+    case CommandKind::Calibrate:
+        return CalibrateBegin(chip);
     case CommandKind::NoEffect:
         return true;
     case CommandKind::Hang:
@@ -446,6 +456,8 @@ StepPlan PlanBody(EveChip& chip)
         return WidgetPlan(chip);
     case CommandKind::Logo:
         return LogoPlan(chip);
+    case CommandKind::Calibrate:
+        return CalibratePlan(chip);
     case CommandKind::Hang:
     case CommandKind::HangInPlace:
         chip.state.copro.phase = EVE_COPRO_EXECUTING;
@@ -479,6 +491,9 @@ void ApplyBody(EveChip& chip, uint32_t units)
         break;
     case CommandKind::Logo:
         LogoApply(chip);
+        break;
+    case CommandKind::Calibrate:
+        CalibrateApply(chip);
         break;
     default:
         CompleteCommand(chip);
@@ -527,6 +542,7 @@ StepPlan PlanNext(EveChip& chip)
     if (words == 0)
     {
         c.phase = EVE_COPRO_IDLE;
+        TrackerPoll(chip);
         AnimationFrame(chip); // the firmware runs its hook while it waits for commands
         return NotReady();
     }
@@ -544,7 +560,10 @@ StepPlan PlanNext(EveChip& chip)
     if (info.kind != CommandKind::Unknown && words < 1u + info.fixedWords)
     {
         NoteParameterWait(chip, words, word);
+        if (word == kCmdTrack)
+            TrackStarting(chip);
         c.phase = EVE_COPRO_WAITING_DATA;
+        TrackerPoll(chip);
         AnimationFrame(chip);
         return NotReady();
     }
@@ -987,11 +1006,20 @@ void CmdbAppendWord(EveChip& chip, uint32_t word)
 void TouchChanged(EveChip& chip)
 {
     const CoproState& c = chip.state.copro;
+    if (CalibrateWaiting(chip))
+        CoproKick(chip); // CMD_CALIBRATE follows the touch
     if (c.phase != EVE_COPRO_IDLE && c.phase != EVE_COPRO_WAITING_DATA)
         return;
-    AnimationFrame(chip); // the firmware polls the hook in its wait loops
+    // The firmware polls the hook in its wait loops: the trackers follow the touch
+    const uint64_t trackersBefore = chip.state.touch.trackerHook;
+    const uint64_t trackersNow = TrackerPoll(chip);
+    const uint64_t trackersLater = TrackerPoll(chip);
+    AnimationFrame(chip);
     // That round of the idle loop runs longer: its later looks come later
     CoproTimingState& t = chip.state.timing;
+    if (chip.firmwareTiming && t.woke && (trackersNow != trackersBefore || trackersLater != trackersBefore))
+        FirmwareIdleHookChanged(chip, static_cast<int64_t>(trackersNow) - static_cast<int64_t>(trackersBefore),
+                                static_cast<int64_t>(trackersLater) - static_cast<int64_t>(trackersBefore));
     const uint32_t kind = chip.state.animation.kind;
     if (chip.firmwareTiming && t.woke && (kind == kAnimationSketch || kind == kAnimationSketchLine) &&
         chip.sketchHookClocks > t.idleLoopHook)
@@ -1196,7 +1224,8 @@ void CoproSwapDone(EveChip& chip)
 void CoproFrame(EveChip& chip)
 {
     const CoproState& c = chip.state.copro;
-    if (c.phase == EVE_COPRO_WAITING_SWAP && InfoFor(c.command).kind == CommandKind::Media)
+    if ((c.phase == EVE_COPRO_WAITING_SWAP && InfoFor(c.command).kind == CommandKind::Media) ||
+        CalibrateWaiting(chip)) // its dot pulses; a tap needs some frames
         CoproKick(chip);
 }
 

@@ -90,6 +90,9 @@ set(EVE_SOURCES
     src/eve-copro-matrix.cpp
     src/eve-copro-text.cpp
     src/eve-copro-widgets.cpp
+    src/eve-copro-touch.cpp
+    src/eve-copro-calibrate.cpp
+    src/eve-touch.cpp
     src/eve-copro-logo.cpp
     src/eve-copro-media.cpp
     src/eve-copro-timing.cpp

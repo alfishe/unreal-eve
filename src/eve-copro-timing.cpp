@@ -64,7 +64,6 @@ constexpr StartTable kStart = BuildStartTable();
 constexpr uint64_t kDlstart = 87;
 constexpr uint64_t kDlstartTimerArmed = 14;
 constexpr uint64_t kDlstartTimerDue = 13;
-constexpr uint64_t kDlstartTrackers = 90;        // the tracker table, once CMD_TRACK has set it up
 
 // CMD_INTERRUPT: 0 raises the flag at once; a delay arms the timer at REG_CLOCK +
 // muldiv(delay, REG_FREQUENCY, 1000).
@@ -798,7 +797,7 @@ uint64_t FirmwareWaitLoopHook(const EveChip& chip, uint32_t command)
 {
     // The first CMD_TRACK has made the tracker table its wait loop polls
     const bool tracking = command == kCmdTrack && chip.state.timing.trackerReady == 0;
-    return FirmwarePollClocksAsIs(chip) + (tracking ? kDlstartTrackers : 0);
+    return FirmwarePollClocksAsIs(chip) + (tracking ? TrackerFirstPollClocks(chip) : 0);
 }
 
 uint64_t FirmwareWaitLoopAfterWork(const EveChip& chip, uint32_t command, uint32_t paramsRead)
@@ -807,7 +806,7 @@ uint64_t FirmwareWaitLoopAfterWork(const EveChip& chip, uint32_t command, uint32
     if (command == kCmdTrack && paramsRead < kTrackParameters)
     {
         // The first one clears the tracker table first
-        const bool ready = chip.state.timing.trackerReady != 0;
+        const bool ready = !TrackIsFirst(chip);
         gone = (ready ? kTrack : kTrackFirst) - kTrackResumeLeft[paramsRead];
     }
     return gone != 0 ? gone + static_cast<uint64_t>(kWaitLoopAfterWork) : 0;
@@ -836,6 +835,31 @@ uint64_t FirmwareIdleLookClocks(uint32_t look, uint64_t firstHook, uint64_t loop
 uint64_t FirmwareIdleCountedClocks(uint64_t firstHook)
 {
     return kIdleThirdLook + firstHook;
+}
+
+void FirmwareIdleHookChanged(EveChip& chip, int64_t thisRound, int64_t later)
+{
+    CoproTimingState& t = chip.state.timing;
+    const auto shifted = [](uint64_t hook, int64_t by) {
+        const int64_t v = static_cast<int64_t>(hook) + by;
+        return v > 0 ? static_cast<uint64_t>(v) : 0;
+    };
+    const int64_t since = static_cast<int64_t>(chip.state.totalClocks - t.idleSince);
+    const int64_t third = static_cast<int64_t>(kIdleThirdLook + t.idleFirstHook);
+    if (since < third)
+    {
+        // Still in the first round: it and the later ones run the new hook
+        t.idleFirstHook = shifted(t.idleFirstHook, thisRound);
+        t.idleLoopHook = shifted(t.idleLoopHook, later);
+        return;
+    }
+    // The look ending this round comes later; the loop is taken to begin anew so that it
+    // is its third look, with the new round after it
+    const int64_t round = static_cast<int64_t>(kIdleRound + t.idleLoopHook);
+    const int64_t look = third + (1 + (since - third) / round) * round + thisRound;
+    t.idleLoopHook = shifted(t.idleLoopHook, later);
+    t.idleFirstHook = t.idleLoopHook;
+    t.idleSince = t.idleSince + static_cast<uint64_t>(look) - (kIdleThirdLook + t.idleFirstHook);
 }
 
 uint64_t AnimationHookClocks(const EveChip& chip)
@@ -1028,7 +1052,7 @@ uint64_t WaitLoopResume(const EveChip& chip, uint32_t command, uint64_t charge, 
     const uint64_t early = FirmwareWaitLoopEarly(command, chip.state.timing.stall - 1u);
     const uint64_t loop = chip.waitLoopKnown ? chip.waitLoopSince
                                              : chip.waitStart + gone + static_cast<uint64_t>(kWaitLoopAfterWork) - early;
-    const uint64_t hook = FirmwarePollClocksAsIs(chip);
+    const uint64_t hook = FirmwareWaitLoopHook(chip, command);
     const int64_t clocks = static_cast<int64_t>(left) - kWaitLoopAfterWork +
                            FirmwareWakeClocks(static_cast<int64_t>(chip.state.totalClocks - loop), hook, hook, hook);
     return NotBeforeItsTime(chip, charge, clocks);
@@ -1066,7 +1090,7 @@ uint64_t ResumeCharge(EveChip& chip, uint32_t command, uint64_t charge, bool& kn
     if (after != 0)
     {
         // Seen at the wait loop's next look (at once if it came before the loop)
-        const uint64_t hook = FirmwarePollClocksAsIs(chip);
+        const uint64_t hook = FirmwareWaitLoopHook(chip, command);
         const int64_t clocks = static_cast<int64_t>(charge > after ? charge - after : 0) +
                                FirmwareWakeClocks(static_cast<int64_t>(chip.state.totalClocks - chip.waitLoopSince), hook, hook, hook);
         return NotBeforeItsTime(chip, charge, clocks);
@@ -1088,7 +1112,7 @@ uint64_t FirmwarePollClocksAsIs(const EveChip& chip)
 {
     const uint32_t kind = chip.state.animation.kind;
     const bool sketch = kind == kAnimationSketch || kind == kAnimationSketchLine;
-    uint64_t clocks = (chip.state.timing.trackerReady ? kDlstartTrackers : 0) +
+    uint64_t clocks = TrackerPollClocks(chip) +
                       (sketch ? chip.sketchHookClocks : AnimationHookClocks(chip));
     if (chip.state.timer.armed)
         clocks += kDlstartTimerArmed + (TimerClocksLeft(chip) == 0 ? kDlstartTimerDue : 0);
@@ -1097,7 +1121,7 @@ uint64_t FirmwarePollClocksAsIs(const EveChip& chip)
 
 uint64_t FirmwarePollClocks(EveChip& chip)
 {
-    uint64_t clocks = (chip.state.timing.trackerReady ? kDlstartTrackers : 0) + AnimationPollClocks(chip);
+    uint64_t clocks = TrackerPoll(chip) + AnimationPollClocks(chip);
     if (chip.state.timer.armed)
         clocks += kDlstartTimerArmed + (TimerClocksLeft(chip) == 0 ? kDlstartTimerDue : 0);
     return clocks;
@@ -1149,12 +1173,11 @@ uint64_t FirmwareStartClocks(EveChip& chip)
         return VideoStartClocks(chip);
     case kCmdTrack:
     {
-        const bool ready = chip.state.timing.trackerReady != 0;
-        chip.state.timing.trackerReady = 1;
+        const bool ready = !TrackIsFirst(chip);
         // The first one clears the tracker table before it reads its parameters: its wait for
         // them already polls the trackers, which this model does not count yet
         for (uint32_t i = 0; i < kTrackParameters; ++i)
-            ResumeMark(chip, i, kResumeLeft, kTrackResumeLeft[i] + (ready ? 0 : kDlstartTrackers));
+            ResumeMark(chip, i, kResumeLeft, kTrackResumeLeft[i] + (ready ? 0 : TrackerFirstPollClocks(chip)));
         return ready ? kTrack : kTrackFirst;
     }
     case kCmdSetrotate:

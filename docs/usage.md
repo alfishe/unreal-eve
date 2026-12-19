@@ -147,9 +147,21 @@ EveSetOutput(chip, frame, t.hsize /* stride */, t.hsize, t.vsize, 1 /* drawing *
 
 `REG_ROTATE`, `REG_SWIZZLE` and `REG_CSPREAD` are applied when the line is written, so the buffer shows what the panel would.
 
-## 6. Interrupts
+## 6. Interrupts and touch
 
 `EveIntAsserted(chip)` is the `INT_N` pin: 1 while `REG_INT_EN` is set and a flag of `REG_INT_FLAGS` is enabled in `REG_INT_MASK`. Software clears the flags by reading `REG_INT_FLAGS` over the bus, as on the board. Poll the pin after `EveAdvance`, or use `EveClocksToNextEvent` to know the next moment it can change.
+
+**Touch.** The chip's touch panel is an ideal resistive one that the host presses:
+
+```c
+EveSetTouch(chip, x, y, 1200 /* REG_TOUCH_RZ: lower is firmer */); /* pressed at pixel (x, y) */
+EveReleaseTouch(chip);                                              /* lifted */
+```
+
+- (x, y) is a pixel of the panel as wired, before `REG_ROTATE`. `REG_TOUCH_RAW_XY` reads it, `REG_TOUCH_RZ` the pressure, `REG_TOUCH_SCREEN_XY` the pixel through the transform `REG_TOUCH_TRANSFORM_A` ... `F` (identity after reset).
+- `REG_TOUCH_TAG_XY` and `REG_TOUCH_TAG` are looked up when the scan draws the point's line, so they follow at the next frame, and only while the output draws (`EveSetOutput`'s `drawing` = 1). Released, they read `0x80008000` and 0.
+- The trackers of `CMD_TRACK`, `CMD_SKETCH`, `CMD_CSKETCH` and `CMD_CALIBRATE` follow the touch. `CMD_CALIBRATE` needs each tap held 4 frames or more, as on the chip.
+- Until the first call the touch registers are plain registers that keep what the host writes to them. The touch is part of the saved state.
 
 ## 7. Decoders
 
@@ -212,7 +224,7 @@ A line's budget is the clocks the chip has for it (`REG_HCYCLE` × `REG_PCLK`); 
 | Path | What |
 |---|---|
 | `include/eve/` | the public API: `eve.h`, `decoders.h`, `version.h` |
-| `src/` | the library: one source per part (`eve-spi`, `eve-registers`, `eve-timing`, `eve-dl`, `eve-raster`, `eve-bitmap`, `eve-pixel`, `eve-output`, `eve-copro*`, `eve-audio`, `eve-state`, `eve-debug`, `eve-decoders`); `eve-tunables.h` holds every choice the documents leave open |
+| `src/` | the library: one source per part (`eve-spi`, `eve-registers`, `eve-timing`, `eve-dl`, `eve-raster`, `eve-bitmap`, `eve-pixel`, `eve-output`, `eve-copro*`, `eve-touch`, `eve-audio`, `eve-state`, `eve-debug`, `eve-decoders`); `eve-tunables.h` holds every choice the documents leave open |
 | `vendor/` | the built-in decoders (miniz `tinfl`, `stb_image`) |
 | `rom/` | the FT81x ROM image (Bridgetek's, see its README) |
 | `cmake/` | the symbol check, the package files and the package test |

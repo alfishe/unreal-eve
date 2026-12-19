@@ -83,12 +83,29 @@ uint32_t TagColumn(const EveChip& chip)
     return RegGet(chip, kTagPointRotates && Portrait(chip) ? Reg::TagY : Reg::TagX);
 }
 
-// REG_TAG: the tag buffer at (REG_TAG_X, REG_TAG_Y) of the drawn frame.
+// The line of the touch's point, when a touch is held (REG_TOUCH_TAG looks it up)
+bool TouchTagOn(const EveChip& chip, uint32_t logicalLine, uint32_t& column)
+{
+    uint32_t line = 0;
+    return TouchTagPoint(chip, line, column) && line == logicalLine;
+}
+
+// REG_TAG: the tag buffer at (REG_TAG_X, REG_TAG_Y) of the drawn frame;
+// REG_TOUCH_TAG: the tag at the touch's point.
 void UpdateTag(EveChip& chip, const LineRun& run, uint32_t logicalLine)
 {
     const uint32_t column = TagColumn(chip);
     if (logicalLine == TagLine(chip) && column < run.width)
         RegSet(chip, Reg::Tag, run.tag[column]);
+    uint32_t touchColumn = 0;
+    if (TouchTagOn(chip, logicalLine, touchColumn) && touchColumn < run.width)
+        TouchTagLooked(chip, run.tag[touchColumn]);
+}
+
+bool TagLineAt(const EveChip& chip, uint32_t logicalLine)
+{
+    uint32_t column = 0;
+    return logicalLine == TagLine(chip) || TouchTagOn(chip, logicalLine, column);
 }
 
 void PrepareRun(EveChip& chip, LineRun& run, uint32_t logicalLine, bool firstLine, bool probe = false)
@@ -103,7 +120,7 @@ void PrepareRun(EveChip& chip, LineRun& run, uint32_t logicalLine, bool firstLin
     run.bilinear = chip.lineBilinear.get();
     run.savedCount = 0;
     run.recording = nullptr;
-    run.tagLive = probe || logicalLine == TagLine(chip);
+    run.tagLive = probe || TagLineAt(chip, logicalLine);
     run.keepLine = -1;
     run.pixelsKept = false;
     run.remembered = false;
@@ -177,14 +194,14 @@ bool LineInputsUnchanged(const EveChip& chip, const LineKept& k)
 
 // A line whose inputs did not change since it was drawn into the frame buffer is still
 // there: only what drawing it does besides the pixels happens - the handles become what
-// the walk leaves (the recorded walk's), the overflow count counts it. REG_TAG's line is
-// always drawn (REG_TAG_X / Y are not inputs of the other lines).
+// the walk leaves (the recorded walk's), the overflow count counts it. The lines of REG_TAG
+// and REG_TOUCH_TAG are always drawn (their points are not inputs of the other lines).
 bool KeepLine(EveChip& chip, uint32_t screenLine, uint32_t logicalLine)
 {
     if constexpr (!kLinePlanUsable)
         return false;
     if (!chip.lineKeepEnabled || !chip.linePlanEnabled || screenLine >= kMaxLines ||
-        logicalLine == TagLine(chip) || !LineInputsUnchanged(chip, chip.lineKept[screenLine]))
+        TagLineAt(chip, logicalLine) || !LineInputsUnchanged(chip, chip.lineKept[screenLine]))
         return false;
     std::memcpy(chip.state.handles, chip.linePlan->endHandles, sizeof(chip.state.handles));
     if (chip.lineCosts[screenLine].overflow)

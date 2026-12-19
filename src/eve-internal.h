@@ -468,6 +468,22 @@ struct FifoTimingState
     uint64_t ringAfter; // clocks after the ring step's publication
 };
 
+// The touch side: what the firmware's hook makes of the trackers now (its cost in the idle
+// loop's rounds, kept to see how a new touch changes them).
+struct TouchState
+{
+    uint64_t trackerHook; // the trackers' clocks in the hook's last run
+    uint8_t trackFirst;   // the first CMD_TRACK has set up the table and waits for its parameters
+    uint8_t engine;       // the host has touched (EveSetTouch / EveReleaseTouch): the engine runs
+    uint8_t touched;      // the panel is pressed at (x, y)
+    uint8_t looked;       // the scan has looked the touch's tag up this frame
+    uint8_t tagChanged;   // and changed REG_TOUCH_TAG_XY / REG_TOUCH_TAG
+    uint8_t reserved[3];
+    int32_t x, y;         // the panel's reading: the pixel pressed
+    uint32_t pressure;    // REG_TOUCH_RZ while pressed
+    uint32_t reserved2;
+};
+
 struct ControlState
 {
     uint32_t magic;
@@ -488,12 +504,13 @@ struct ControlState
     SketchState sketch;        // version 10
     CoproTimingState timing;   // version 11
     InterruptTimerState timer; // version 11
-    FifoTimingState fifoTiming; // last: version 12
+    FifoTimingState fifoTiming; // version 12
+    TouchState touch;           // last: version 14
 };
 static_assert(std::is_trivially_copyable<ControlState>::value, "ControlState must be trivially copyable");
 
 constexpr uint32_t kStateMagic = 0x31455645; // "EVE1"
-constexpr uint32_t kStateVersion = 13; // 8: FrameMetricsState, 9: AnimationState, 10: SketchState, 11: CoproTimingState, InterruptTimerState, 12: FifoTimingState, 13: VideoState's fields
+constexpr uint32_t kStateVersion = 14; // 8: FrameMetricsState, 9: AnimationState, 10: SketchState, 11: CoproTimingState, InterruptTimerState, 12: FifoTimingState, 13: VideoState's fields, 14: TouchState
 constexpr uint32_t kStateVersionWithoutAnimation = 8;
 constexpr size_t kStateSizeWithoutAnimation = offsetof(ControlState, animation);
 constexpr uint32_t kStateVersionWithoutSketch = 9;
@@ -502,7 +519,9 @@ constexpr uint32_t kStateVersionWithoutTiming = 10;
 constexpr size_t kStateSizeWithoutTiming = offsetof(ControlState, timing);
 constexpr uint32_t kStateVersionWithoutFifoTiming = 11;
 constexpr size_t kStateSizeWithoutFifoTiming = offsetof(ControlState, fifoTiming);
-constexpr uint32_t kStateVersionOldVideo = 12; // the same size, VideoState with other fields
+constexpr uint32_t kStateVersionOldVideo = 12; // as 13, VideoState with other fields
+constexpr uint32_t kStateVersionWithoutTouch = 13;
+constexpr size_t kStateSizeWithoutTouch = offsetof(ControlState, touch);
 
 struct PaletteCache
 {
@@ -753,6 +772,7 @@ void CoproRun(EveChip& chip, uint64_t clocks); // spend clocks, apply what compl
 void CoproSetFirmwareTiming(EveChip& chip, bool on); // EveSetCoprocessorTiming
 void DropTimingHold(EveChip& chip);           // firmware timing: forget the unpublished step
 void AnimationFrame(EveChip& chip);            // a new REG_FRAMES: the animation's REG_MACRO_0/1
+void TouchFrame(EveChip& chip);                // the touch engine's reading at a frame's end
 void StartSketch(EveChip& chip);               // CMD_SKETCH / CMD_CSKETCH from the parameters
 void SketchReset(EveChip& chip);               // reset and CMD_COLDSTART: no last position
 void TouchChanged(EveChip& chip);              // REG_TOUCH_SCREEN_XY changed: the idle hook sees it

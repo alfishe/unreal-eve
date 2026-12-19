@@ -78,6 +78,18 @@ typedef enum EveCoprocessorTiming
 } EveCoprocessorTiming;
 void EveSetCoprocessorTiming(EveChip* chip, EveCoprocessorTiming timing);
 
+/* --- Touch ------------------------------------------------------------------------- */
+
+/* The resistive touch panel, an ideal one: pressed at pixel (x, y) of the screen as wired,
+   with pressure (REG_TOUCH_RZ, 0 = the firmest; the engine does not compare it with
+   REG_TOUCH_RZTHRESH), or released. REG_TOUCH_RAW_XY reads the pixel, REG_TOUCH_SCREEN_XY
+   the pixel through REG_TOUCH_TRANSFORM_A ... F. REG_TOUCH_TAG_XY and REG_TOUCH_TAG follow
+   when the scan draws the line of that point (not while EveSetOutput's drawing is 0). The
+   touch registers keep what the host writes to them until the first call. CMD_CALIBRATE
+   takes its taps from the panel (hold each 4 frames or more). Saved with the state. */
+void EveSetTouch(EveChip* chip, int32_t x, int32_t y, uint32_t pressure);
+void EveReleaseTouch(EveChip* chip);
+
 /* --- Outputs ----------------------------------------------------------------------- */
 
 int EveIntAsserted(const EveChip* chip); /* INT_N low */

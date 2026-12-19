@@ -64,7 +64,8 @@ The FT81x ROM holds the built-in fonts (16 to 34) and a few tables the coprocess
 ## Scope
 
 - **FT812 only.** The rest of the EVE family (FT80x, FT810 / 811 / 813, BT81x) is not emulated or tested.
-- **Not emulated:** the touch engine (`CMD_SKETCH` draws when `REG_TOUCH_SCREEN_XY` changes, but nothing moves it yet), NOR flash, audio samples (audio *timing* is emulated), `REG_RENDERMODE` 1, `REG_TAP_CRC`.
+- **Touch:** a resistive panel, an ideal one, that the host presses and releases (`EveSetTouch` / `EveReleaseTouch`); the touch registers, `REG_TOUCH_TAG`, `CMD_TRACK`'s trackers, `CMD_SKETCH`, `CMD_CSKETCH`, `CMD_CALIBRATE` and `CMD_TOUCH_TRANSFORM` follow it ([docs/usage.md](docs/usage.md#6-interrupts-and-touch)). Not emulated: the capacitive engine, the firmware timing of `CMD_CALIBRATE` and `CMD_TOUCH_TRANSFORM`.
+- **Not emulated:** NOR flash, audio samples (audio *timing* is emulated), `REG_RENDERMODE` 1, `REG_TAP_CRC`.
 - **Open:** a few behaviours the FT812 documents do not settle (the line budget overhead, the JPEG block's own time, ...). Each is a named constant with the choice made, listed in [docs/behaviour.md](docs/behaviour.md).
 
 ## Documentation

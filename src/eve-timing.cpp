@@ -36,6 +36,7 @@ void FrameEvent(EveChip& chip)
         ApplySwap(chip);
     ++scan.frames;
     RegSet(chip, Reg::Frames, static_cast<uint32_t>(scan.frames));
+    TouchFrame(chip);
     AnimationFrame(chip); // the firmware polls REG_FRAMES while it waits
     ++scan.completedFrames;
     FoldFrameMetrics(chip);

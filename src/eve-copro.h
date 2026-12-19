@@ -165,6 +165,9 @@ uint64_t FirmwareWaitCountedClocks(const EveChip& chip);
 // Clocks from a command's end to the idle loop's third look (where a test host that stops
 // the idle firmware finds it).
 uint64_t FirmwareIdleCountedClocks(uint64_t firstHook);
+// The hook's cost changed while the firmware idles (a touch came): the round it came in
+// runs `thisRound` clocks longer, the rounds after it `later` longer than before.
+void FirmwareIdleHookChanged(EveChip& chip, int64_t thisRound, int64_t later);
 
 namespace FirmwareClocks
 {
@@ -185,6 +188,17 @@ uint64_t AnimationHookClocks(const EveChip& chip);
 // The same in a poll: the sketch hook runs (it draws a new touch position) and costs what
 // it did.
 uint64_t AnimationPollClocks(EveChip& chip);
+// eve-copro-touch.cpp: CMD_TRACK; the hook's turn on the trackers (it updates REG_TRACKER ...)
+// and its clocks (0 before CMD_TRACK); the same, as it would be now, without it.
+void TrackCommand(EveChip& chip);
+void TrackStarting(EveChip& chip);          // CMD_TRACK waits for its parameters
+bool TrackIsFirst(const EveChip& chip);     // this CMD_TRACK is the one that set up the table
+uint64_t TrackerPoll(EveChip& chip);
+uint64_t TrackerPollClocks(const EveChip& chip);
+uint64_t TrackerFirstPollClocks(const EveChip& chip); // as if CMD_TRACK had set up its table
+void TrackersOff(EveChip& chip); // CMD_COLDSTART: no table, REG_TRACKER ... cleared
+// CMD_SETROTATE: REG_TOUCH_TRANSFORM_A ... F turned from one orientation (REG_ROTATE) to another
+void RotateTouchTransform(EveChip& chip, uint32_t from, uint32_t to);
 // The sketch hook: a line or points; the touch position changed; L8; the bytes written.
 uint64_t FirmwareSketchHookClocks(bool line, bool changed, bool l8, uint32_t written);
 // The line hook's drawing of the way from the last position: its steps, the bytes they wrote
@@ -376,6 +390,14 @@ void TextApply(EveChip& chip, uint32_t units);
 bool LogoBegin(EveChip& chip);
 StepPlan LogoPlan(EveChip& chip);
 void LogoApply(EveChip& chip);
+
+// --- CMD_CALIBRATE (eve-copro-calibrate.cpp) ------------------------------------------------
+
+bool CalibrateBegin(EveChip& chip);
+StepPlan CalibratePlan(EveChip& chip);
+void CalibrateApply(EveChip& chip);
+bool CalibrateWaiting(const EveChip& chip); // waits for a tap: a touch or a frame may move it on
+void TouchTransformCommand(EveChip& chip);  // CMD_TOUCH_TRANSFORM, with its parameters
 
 // --- Widgets (eve-copro-widgets.cpp) -------------------------------------------------------
 
