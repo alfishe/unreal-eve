@@ -580,6 +580,8 @@ struct EveChip
     uint64_t waitStart;     // a command waiting for its parameters: when the firmware began it
     uint64_t waitLoopAfter; // ... and from then to its wait loop (0: a wait not timed by it)
     uint32_t waitCommand;   // ... and that command
+    bool waitLoopKnown;     // waitLoopSince holds that loop's beginning (else known with the cost)
+    bool waitParameter;     // a wait for a parameter or string word (not for data)
     uint64_t earlyStartClock;   // when CMD_PLAYVIDEO published its code before its options came
     bool earlyStartPublish;     // that publication is the step planned
     bool pointerLate;           // CMD_VIDEOFRAME began without its pointer: it reads it at its end

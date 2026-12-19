@@ -770,6 +770,30 @@ int64_t FirmwareWakeClocks(int64_t since, uint64_t firstHook, uint64_t loopHook,
 // A parameter's wait loop begins after the command's work before it and the wake's part
 constexpr int64_t kWaitLoopAfterWork = static_cast<int64_t>(kIdleRound) + kIdleLookStart;
 
+// The waits whose loop begins kWaitLoopEarly clocks sooner (with the same work after the
+// word): a widget's point or size (x|y, w|h) and a result's slot. Bit n: parameter n.
+struct EarlyWaitLoop
+{
+    uint32_t command;
+    uint32_t params;
+};
+constexpr uint64_t kWaitLoopEarly = 20;
+constexpr EarlyWaitLoop kEarlyWaitLoops[] = {
+    {kCmdProgress, 0b11},  {kCmdSlider, 0b11},    {kCmdScrollbar, 0b11}, {kCmdButton, 0b11},
+    {kCmdKeys, 0b11},      {kCmdDial, 0b1},       {kCmdGauge, 0b1},      {kCmdClock, 0b1},
+    {kCmdToggle, 0b1},     {kCmdText, 0b1},       {kCmdNumber, 0b1},     {kCmdSketch, 0b1},
+    {kCmdCsketch, 0b1},    {kCmdGradient, 0b101}, {kCmdGetprops, 0b111}, {kCmdGetptr, 0b1},
+    {kCmdGetmatrix, 0b111111}, {kCmdRegread, 0b10}, {kCmdMemcrc, 0b100},
+};
+
+uint64_t FirmwareWaitLoopEarly(uint32_t command, uint32_t paramsRead)
+{
+    for (const EarlyWaitLoop& e : kEarlyWaitLoops)
+        if (e.command == command)
+            return paramsRead < 32 && ((e.params >> paramsRead) & 1u) ? kWaitLoopEarly : 0;
+    return 0;
+}
+
 uint64_t FirmwareWaitLoopHook(const EveChip& chip, uint32_t command)
 {
     // The first CMD_TRACK has made the tracker table its wait loop polls
@@ -984,6 +1008,54 @@ uint64_t FirmwareStringWrapClocks(uint32_t command, const uint32_t* params, cons
     }
 }
 
+namespace
+{
+
+// `clocks` from now, but not before the command would have ended had it not waited
+uint64_t NotBeforeItsTime(const EveChip& chip, uint64_t charge, int64_t clocks)
+{
+    const int64_t unwaited = static_cast<int64_t>(chip.waitStart + charge - chip.state.totalClocks);
+    const int64_t at = std::max(clocks, unwaited);
+    return at > 0 ? static_cast<uint64_t>(at) : 0;
+}
+
+// The clocks left from now of a command that waited for a parameter, `left` of its `charge`
+// after the parameter's read: the firmware sees the word at its wait loop's next look (at
+// once if it came before the loop began)
+uint64_t WaitLoopResume(const EveChip& chip, uint32_t command, uint64_t charge, uint64_t left)
+{
+    const uint64_t gone = charge > left ? charge - left : 0;
+    const uint64_t early = FirmwareWaitLoopEarly(command, chip.state.timing.stall - 1u);
+    const uint64_t loop = chip.waitLoopKnown ? chip.waitLoopSince
+                                             : chip.waitStart + gone + static_cast<uint64_t>(kWaitLoopAfterWork) - early;
+    const uint64_t hook = FirmwarePollClocksAsIs(chip);
+    const int64_t clocks = static_cast<int64_t>(left) - kWaitLoopAfterWork +
+                           FirmwareWakeClocks(static_cast<int64_t>(chip.state.totalClocks - loop), hook, hook, hook);
+    return NotBeforeItsTime(chip, charge, clocks);
+}
+
+uint64_t ResumeLeft(EveChip& chip, uint32_t command, uint64_t charge, bool& known, uint8_t mark)
+{
+    if (mark == kResumeGone)
+        return charge > chip.resumeClocks ? charge - chip.resumeClocks : 0;
+    if (mark == kResumeLeft)
+        return std::min(charge, chip.resumeClocks);
+    const uint32_t paramsRead = chip.state.timing.stall - 1u;
+    if (command == kCmdSetrotate)
+    {
+        // It has turned the old orientation back (more to do for a portrait one) before it
+        // reads the new one
+        const uint64_t before = kSetrotateUndone + ((RegGet(chip, Reg::Rotate) & kPortraitBit) ? kSetrotatePortraitUndone : 0);
+        return charge > before ? charge - before : 0;
+    }
+    uint64_t gone = 0;
+    if (StringResumeGone(command, chip.state.copro.params, paramsRead, gone))
+        return charge > gone ? charge - gone : 0;
+    return FirmwareResumeClocks(command, paramsRead, charge, known);
+}
+
+} // namespace
+
 uint64_t ResumeCharge(EveChip& chip, uint32_t command, uint64_t charge, bool& known)
 {
     const uint8_t mark = chip.resumeMark;
@@ -997,12 +1069,8 @@ uint64_t ResumeCharge(EveChip& chip, uint32_t command, uint64_t charge, bool& kn
         const uint64_t hook = FirmwarePollClocksAsIs(chip);
         const int64_t clocks = static_cast<int64_t>(charge > after ? charge - after : 0) +
                                FirmwareWakeClocks(static_cast<int64_t>(chip.state.totalClocks - chip.waitLoopSince), hook, hook, hook);
-        return clocks > 0 ? static_cast<uint64_t>(clocks) : 0;
+        return NotBeforeItsTime(chip, charge, clocks);
     }
-    if (mark == kResumeGone)
-        return charge > chip.resumeClocks ? charge - chip.resumeClocks : 0;
-    if (mark == kResumeLeft)
-        return std::min(charge, chip.resumeClocks);
     if (command == kCmdMemwrite && chip.state.timing.stall == kMemwriteDataWait)
     {
         // Seen at the wait loop's next look; not before its usual time
@@ -1012,18 +1080,8 @@ uint64_t ResumeCharge(EveChip& chip, uint32_t command, uint64_t charge, bool& kn
                              FirmwareWakeClocks(waited - MemwriteWaitLoop(charge), hook, hook, hook);
         return left > 0 ? static_cast<uint64_t>(left) : 0;
     }
-    const uint32_t paramsRead = chip.state.timing.stall - 1u;
-    if (command == kCmdSetrotate)
-    {
-        // It has turned the old orientation back (more to do for a portrait one) before it
-        // reads the new one
-        const uint64_t before = kSetrotateUndone + ((RegGet(chip, Reg::Rotate) & kPortraitBit) ? kSetrotatePortraitUndone : 0);
-        return charge > before ? charge - before : 0;
-    }
-    uint64_t gone = 0;
-    if (StringResumeGone(command, chip.state.copro.params, paramsRead, gone))
-        return charge > gone ? charge - gone : 0;
-    return FirmwareResumeClocks(command, paramsRead, charge, known);
+    const uint64_t left = ResumeLeft(chip, command, charge, known, mark);
+    return chip.waitParameter ? WaitLoopResume(chip, command, charge, left) : left;
 }
 
 uint64_t FirmwarePollClocksAsIs(const EveChip& chip)

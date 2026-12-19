@@ -211,6 +211,8 @@ uint64_t FirmwareResumeGone(uint32_t command, uint32_t paramsRead);
 // From a command's start to the beginning of the loop that waits for parameter `paramsRead`
 // (0: a wait not timed by that loop).
 uint64_t FirmwareWaitLoopAfterWork(const EveChip& chip, uint32_t command, uint32_t paramsRead);
+// How much sooner that loop begins for some parameters (the work after the word the same).
+uint64_t FirmwareWaitLoopEarly(uint32_t command, uint32_t paramsRead);
 // The hook's clocks in a command's wait loop for its parameters.
 uint64_t FirmwareWaitLoopHook(const EveChip& chip, uint32_t command);
 

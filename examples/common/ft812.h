@@ -213,6 +213,7 @@ constexpr uint32_t CMD_FGCOLOR = 0xFFFFFF0A;
 constexpr uint32_t CMD_GRADIENT = 0xFFFFFF0B;
 constexpr uint32_t CMD_TEXT = 0xFFFFFF0C;
 constexpr uint32_t CMD_BUTTON = 0xFFFFFF0D;
+constexpr uint32_t CMD_PROGRESS = 0xFFFFFF0F;
 constexpr uint32_t CMD_MEMCRC = 0xFFFFFF18;
 constexpr uint32_t CMD_REGREAD = 0xFFFFFF19;
 constexpr uint32_t CMD_MEMWRITE = 0xFFFFFF1A;

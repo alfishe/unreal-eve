@@ -1,6 +1,6 @@
 # Examples
 
-Eight small programs in [`examples/`](../examples), each one `main` that drives the chip the way a host would, with every step commented. They double as smoke tests: each checks what it produced (pixels, checksums, counts) and exits non-zero when something is off. Every folder has a README with what the program shows and what it prints.
+Nine small programs in [`examples/`](../examples), each one `main` that drives the chip the way a host would, with every step commented. They double as smoke tests: each checks what it produced (pixels, checksums, counts) and exits non-zero when something is off. Every folder has a README with what the program shows and what it prints.
 
 ## Build and run
 
@@ -35,6 +35,7 @@ Example 04 also draws text and a gradient with the FT81x ROM image: `rom/ft81x.r
 | 06 | [06-host-loop](../examples/06-host-loop) | the chip in an emulator's main loop: exact CPU-to-chip clock conversion, catching up before bus accesses, waiting for `INT_N` with `EveClocksToNextEvent`; drawing on and off | `EveIntAsserted`, `EveClocksToNextEvent`, `EveSetOutput(drawing = 0)` | `host_loop.bmp` |
 | 07 | [07-save-restore](../examples/07-save-restore) | a snapshot in the middle of an animation, a rewind with identical frames; dirty pages | `EveSaveState`, `EveGetRegion`, `EveMemoryRestored`, `EveLoadState`, `EveClearDirty` | console |
 | 08 | [08-inspection](../examples/08-inspection) | the debugger calls: side-effect-free reads, the display list disassembled, the coprocessor, line costs, who drew a pixel | `EvePeek`, `EveGetDisplayList`, `EveDisassemble`, `EveGetCoprocessor`, `EveGetFrameMetrics`, `EveGetLineCost`, `EveProbePixel` | console |
+| 09 | [09-firmware-timing](../examples/09-firmware-timing) | coprocessor time: how long commands take with the firmware's timing and instantly; a command whose parameter comes later | `EveSetCoprocessorTiming`, `EveClocksToNextEvent`, `EveTotalClocks` | console |
 
 ## The shared host
 

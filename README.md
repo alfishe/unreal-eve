@@ -14,6 +14,8 @@ A fully controlled FT812: your emulator owns the clock, the SPI bus, the interru
 
 It is a small C++17 library with a plain C API that builds on Linux, macOS and Windows (GCC, Clang, MSVC, MinGW), and gives the same pixels on every one of them. It is fast: one core draws a 1024 × 768 game about twenty times faster than the real chip ([docs/performance.md](docs/performance.md)). The vendor's own emulator, by comparison, is a Windows-only DLL that runs on its own threads against the wall clock: composing the same game scenes, it at best just keeps pace with the real chip on a fast 32-core workstation and falls behind on heavier scenes or a busy machine, while unreal-eve has two to six times real time to spare on one core ([docs/performance.md](docs/performance.md#against-bridgeteks-emulator)).
 
+Coprocessor commands complete at once by default, or, with one call, take the clocks the chip's own firmware spends on them: `REG_CMD_READ` moves when it would move on the chip, clock for clock, including the wake from idle and commands that arrive in pieces ([docs/usage.md](docs/usage.md#4-time), [example 09](examples/09-firmware-timing)).
+
 ## Quick start
 
 ```bash
@@ -53,7 +55,7 @@ EveSelect(chip, 0);
 int irq = EveIntAsserted(chip);          /* the INT_N pin */
 ```
 
-[docs/usage.md](docs/usage.md) explains each step; [examples/](examples) has eight complete programs, from a minimal C host to snapshots and the debugger calls.
+[docs/usage.md](docs/usage.md) explains each step; [examples/](examples) has nine complete programs, from a minimal C host to snapshots and the debugger calls.
 
 ## The ROM image
 
@@ -70,7 +72,7 @@ The FT81x ROM holds the built-in fonts (16 to 34) and a few tables the coprocess
 | | |
 |---|---|
 | [docs/usage.md](docs/usage.md) | putting the library into a host: build, configuration, bus, time, picture, interrupts, decoders, ROM, snapshots, inspection |
-| [docs/examples.md](docs/examples.md) | the eight example programs |
+| [docs/examples.md](docs/examples.md) | the nine example programs |
 | [docs/architecture.md](docs/architecture.md) | how the library works inside |
 | [docs/behaviour.md](docs/behaviour.md) | what is emulated, what is not, and the choices where the documents are silent |
 | [docs/performance.md](docs/performance.md) | how fast it is and why |

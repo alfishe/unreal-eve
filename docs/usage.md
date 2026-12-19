@@ -111,13 +111,23 @@ Advance the chip to the CPU's present before every bus access; that is all the s
 
 **Clock changes.** `EveSystemClockHz` is 0 while the clock is stopped (sleep, standby, power down) and changes with `CLKSEL`; re-read it after host commands. `EveAdvance` does nothing while the clock is stopped. `EveTotalClocks` counts the clocks run since creation (it is not `REG_CLOCK`).
 
-**Coprocessor time.** By default every coprocessor command completes as soon as it is in the ring. Software that depends on how long commands take can have the chip's own durations:
+**Coprocessor time.** By default every coprocessor command completes as soon as it is in the ring, which is what most software expects: it writes commands and waits for `REG_CMD_READ` to reach `REG_CMD_WRITE`. Software that depends on how long the coprocessor takes - a host that measures it, races it, or feeds it while it works - can have the chip's own durations:
 
 ```c
 EveSetCoprocessorTiming(chip, EVE_COPRO_TIMING_FIRMWARE);
 ```
 
-Each command then takes the system clocks the chip's firmware spends on it (one instruction per clock), and `REG_CMD_READ`, `REG_CMDB_SPACE` and `INT_CMDEMPTY` move when it is done. Not counted: the JPEG block's own decoding time, the drawing of a line by `CMD_SKETCH` / `CMD_CSKETCH`, and video with `OPT_NOTEAR`. The setting belongs to the host and is not saved in snapshots; switch it while no command is running, or the one in flight finishes untimed.
+Each command then takes the system clocks the FT81x firmware spends on it (one firmware instruction per clock), and the host sees what it would see on the chip, clock for clock:
+
+- `REG_CMD_READ` moves when the firmware moves it: once a command, after its parameters and data are read (`CMD_MEMWRITE` after each data word, the media commands as they go); `REG_CMDB_SPACE` and `INT_CMDEMPTY` follow it. `REG_MEDIAFIFO_READ` moves as the firmware reads the media FIFO.
+- Every emulated command is timed: display list words, the memory and matrix commands, text and fonts, the widgets, gradients, animations, snapshots, `CMD_LOGO`, `CMD_INFLATE`, and `CMD_LOADIMAGE` / video, whose time follows the compressed data.
+- The wake from idle: the idle firmware looks at `REG_CMD_WRITE` 11 and 19 clocks after a command ends, then at longer intervals; a command starts when the next look sees it.
+- Commands that arrive in pieces: a command whose parameters, string or data are not all in the ring does the work it can, waits, and goes on at the next look after the rest arrives.
+- The background work between commands: the animations (`CMD_SPINNER`, `CMD_SCREENSAVER`, `CMD_SKETCH`), the trackers after `CMD_TRACK` and the `CMD_INTERRUPT` timer make the idle and wait loops longer, as on the chip; `CMD_SKETCH` sizes its line steps from `REG_CLOCK` as the firmware reads it.
+
+Not counted yet: the JPEG block's own decoding time (`CMD_LOADIMAGE` of a JPEG and video take the firmware's time only), and video with `OPT_NOTEAR`, which on the chip waits for the scan.
+
+The setting belongs to the host and is not saved in snapshots; switch it while the coprocessor is idle, or the command in flight finishes untimed. The coprocessor's steps are events for `EveClocksToNextEvent`, so a host can run to the next one without polling. [Example 09](../examples/09-firmware-timing) times a few commands both ways.
 
 ## 5. The picture
 

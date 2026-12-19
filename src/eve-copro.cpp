@@ -710,16 +710,15 @@ void Pump(EveChip& chip, uint64_t budget)
             InflateResumed(chip, chip.state.totalClocks - chip.waitBegan);
         else if (chip.firmwareTiming && resumed)
         {
-            // What the firmware had to do before the wait it did during it; its wait for ring
-            // data runs the hook poll (trackers, timer, animation) before it looks again
-            // (the waits that count their loop's rounds have it all in their phase)
+            // What the firmware had to do before the wait it did during it; its wait loop's
+            // rounds count in ResumeCharge (a parameter's from the command's start,
+            // EveChip::waitStart, with what was left before it)
             CoproTimingState& t = chip.state.timing;
             t.charged -= std::min(t.charged, chip.state.totalClocks - chip.waitBegan);
-            const bool rounds = (c.command == kCmdMemwrite && t.stall == kMemwriteDataWait) || chip.waitLoopAfter != 0;
-            if (chip.waitLoopAfter != 0)
+            if (chip.waitParameter)
                 t.charged = 0;
-            if (!rounds)
-                t.charged += FirmwarePollClocks(chip);
+            else if (c.command != kCmdMemwrite || t.stall != kMemwriteDataWait)
+                t.charged += FirmwarePollClocks(chip); // a data wait: the hook poll before it looks again
         }
         // The wake from idle; not when the coprocessor goes on inside a command (it woke when
         // the command's first words came)
@@ -1078,8 +1077,16 @@ void NoteParameterWait(EveChip& chip, uint32_t words, uint32_t command)
                                  FirmwareWakeClocks(static_cast<int64_t>(now - chip.waitLoopSince), hook, hook, hook);
             chip.waitStart = static_cast<uint64_t>(seen) - chip.waitLoopAfter;
         }
-        chip.waitLoopSince = chip.waitStart + after;
+        chip.waitLoopSince = chip.waitStart + after - FirmwareWaitLoopEarly(command, words - 1u);
     }
+    else if (t.stall == 0)
+    {
+        // its loop's beginning is known when its cost is (ResumeCharge)
+        const int64_t wake = t.woke ? WakeClocks(chip) : 0;
+        chip.waitStart = static_cast<uint64_t>(static_cast<int64_t>(now + t.charged) + wake);
+    }
+    chip.waitLoopKnown = after != 0;
+    chip.waitParameter = command != 0;
     chip.waitLoopAfter = after;
     chip.waitCommand = command;
     // More words, not all: a wait time passed in has ended (kept, in case the rest comes at
@@ -1099,7 +1106,7 @@ void NoteParameterWait(EveChip& chip, uint32_t words, uint32_t command)
 void NoteStringWait(EveChip& chip)
 {
     const uint32_t header = 1 + InfoFor(chip.state.copro.command).fixedWords;
-    NoteParameterWait(chip, header + RingDataAvailable(chip) / kRingWordBytes);
+    NoteParameterWait(chip, header + RingDataAvailable(chip) / kRingWordBytes, chip.state.copro.command);
 }
 
 uint64_t StringWrapClocks(const EveChip& chip, const uint8_t* text, uint32_t length)
