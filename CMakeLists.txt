@@ -103,6 +103,7 @@ set(EVE_SOURCES
     src/eve-copro-png.cpp
     src/eve-jpeg.cpp
     src/eve-audio.cpp
+    src/eve-audio-synth.cpp
     src/eve-state.cpp
     src/eve-debug.cpp
     src/eve-decoders.cpp

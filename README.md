@@ -55,17 +55,18 @@ EveSelect(chip, 0);
 int irq = EveIntAsserted(chip);          /* the INT_N pin */
 ```
 
-[docs/usage.md](docs/usage.md) explains each step; [examples/](examples) has nine complete programs, from a minimal C host to snapshots and the debugger calls.
+[docs/usage.md](docs/usage.md) explains each step; [examples/](examples) has ten complete programs, from a minimal C host to snapshots, the debugger calls and the sound.
 
 ## The ROM image
 
-The FT81x ROM holds the built-in fonts (16 to 34) and a few tables the coprocessor uses (the `CMD_GRADIENT` ramp, the `CMD_LOGO` pictures). The image is in [`rom/ft81x.rom`](rom) (1152 KB, `0x1E0000`–`0x2FFFFF`); pass it in `EveConfig.romImage`. Without it the chip runs normally, but ROM reads return 0, so text, gradients and round widgets (dial, gauge, clock) are not drawn properly. The ROM is Bridgetek's work and all rights in it belong to Bridgetek; the same image is contained in Bridgetek's own EVE emulator. It is not covered by the MIT license: see [rom/README.md](rom/README.md) and [docs/usage.md](docs/usage.md#8-the-rom-image).
+The FT81x ROM holds the built-in fonts (16 to 34) and a few tables the coprocessor and the sound use (the `CMD_GRADIENT` ramp, the `CMD_LOGO` pictures, the instruments and percussion of the sound effects). The image is in [`rom/ft81x.rom`](rom) (1152 KB, `0x1E0000`–`0x2FFFFF`); pass it in `EveConfig.romImage`. Without it the chip runs normally, but ROM reads return 0, so text, gradients and round widgets (dial, gauge, clock) are not drawn properly and the sound effects are silent. The ROM is Bridgetek's work and all rights in it belong to Bridgetek; the same image is contained in Bridgetek's own EVE emulator. It is not covered by the MIT license: see [rom/README.md](rom/README.md) and [docs/usage.md](docs/usage.md#8-the-rom-image).
 
 ## Scope
 
 - **FT812 only.** The rest of the EVE family (FT80x, FT810 / 811 / 813, BT81x) is not emulated or tested.
-- **Touch:** a resistive panel, an ideal one, that the host presses and releases (`EveSetTouch` / `EveReleaseTouch`); the touch registers, `REG_TOUCH_TAG`, `CMD_TRACK`'s trackers, `CMD_SKETCH`, `CMD_CSKETCH`, `CMD_CALIBRATE` and `CMD_TOUCH_TRANSFORM` follow it ([docs/usage.md](docs/usage.md#6-interrupts-and-touch)). Not emulated: the capacitive engine, the firmware timing of `CMD_CALIBRATE` and `CMD_TOUCH_TRANSFORM`.
-- **Not emulated:** NOR flash, audio samples (audio *timing* is emulated), `REG_RENDERMODE` 1, `REG_TAP_CRC`.
+- **Touch:** the FT812's resistive panel, an ideal one, that the host presses and releases (`EveSetTouch` / `EveReleaseTouch`); the touch registers, `REG_TOUCH_TAG`, `CMD_TRACK`'s trackers, `CMD_SKETCH`, `CMD_CSKETCH`, `CMD_CALIBRATE` and `CMD_TOUCH_TRANSFORM` follow it ([docs/usage.md](docs/usage.md#6-interrupts-touch-and-sound)). Not emulated: the firmware timing of `CMD_CALIBRATE` and `CMD_TOUCH_TRANSFORM`.
+- **Sound:** the sound effects and the sample playback, mixed sample for sample at 48 kHz; the host reads the output with `EveReadAudio` ([docs/usage.md](docs/usage.md#6-interrupts-touch-and-sound)).
+- **Not computed:** `REG_TAP_CRC` (reads 0).
 - **Open:** a few behaviours the FT812 documents do not settle (the line budget overhead, the JPEG block's own time, ...). Each is a named constant with the choice made, listed in [docs/behaviour.md](docs/behaviour.md).
 
 ## Documentation
@@ -73,7 +74,7 @@ The FT81x ROM holds the built-in fonts (16 to 34) and a few tables the coprocess
 | | |
 |---|---|
 | [docs/usage.md](docs/usage.md) | putting the library into a host: build, configuration, bus, time, picture, interrupts, decoders, ROM, snapshots, inspection |
-| [docs/examples.md](docs/examples.md) | the nine example programs |
+| [docs/examples.md](docs/examples.md) | the ten example programs |
 | [docs/architecture.md](docs/architecture.md) | how the library works inside |
 | [docs/behaviour.md](docs/behaviour.md) | what is emulated, what is not, and the choices where the documents are silent |
 | [docs/performance.md](docs/performance.md) | how fast it is and why |

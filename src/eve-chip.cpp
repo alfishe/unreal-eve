@@ -37,7 +37,7 @@ void CoreReset(EveChip& chip, bool clearRamG)
     for (uint32_t i = 0; i < 4; ++i)
         ramG.base[kChipIdAddress + i] = chip.table->chipId[i];
     ramG.MarkDirty(kChipIdAddress);
-    for (RegionId id : {RegionDl0, RegionDl1, RegionReg, RegionCmd, RegionSpecial})
+    for (RegionId id : {RegionDl0, RegionDl1, RegionReg, RegionCmd, RegionSpecial, RegionScreenshot})
     {
         Region& region = chip.regions[id];
         std::memset(region.base, 0, region.size);
@@ -132,6 +132,7 @@ EveChip* EveCreate(const EveConfig* config)
     chip->romImage = config->romImage;
     chip->romSize = config->romImage != nullptr ? static_cast<uint32_t>(config->romImageSize) : 0;
     chip->romBase = kRomEnd - chip->romSize;
+    AudioInit(*chip);
     if (!ResolveDecoders(*chip, config->decoders))
     {
         delete chip;

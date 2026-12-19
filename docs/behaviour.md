@@ -8,7 +8,8 @@ The FT812 as the FT81x datasheet and programming guide describe it, and as the c
 |---|---|
 | Host bus | SPI framing: one dummy byte on reads, two with `REG_SPI_WIDTH` bit 2; auto-increment; the `RAM_CMD` write wrap; `REG_CMDB_WRITE` / `REG_CMDB_SPACE`; host commands and power states (`ACTIVE`, `STANDBY`, `SLEEP`, `PWRDOWN`), `CLKEXT` / `CLKINT` / `CLKSEL`, `RST_PULSE` |
 | Registers | the FT812 register table: reset values, widths, read-only and clear-on-read registers, computed registers (`REG_ID`, `REG_CLOCK`, `REG_FRAMES`, `REG_CMDB_SPACE`, ...) |
-| Timing | scan timing in system clocks, frame events, frame and line swaps (`REG_DLSWAP`), `INT_N` and every interrupt source, audio playback and sound effect timing |
+| Timing | scan timing in system clocks, frame events, frame and line swaps (`REG_DLSWAP`), `INT_N` and every interrupt source; `REG_RENDERMODE` 1 (no frames while it is set; `REG_SNAPSHOT` puts line `REG_SNAPY` into `RAM_SCREENSHOT` at `0x3C2000` in `REG_SNAPFORMAT`: ARGB4 and RGB565 dithered as `CMD_SNAPSHOT2`, otherwise ARGB8) |
+| Sound | the output, sample for sample, at 48 kHz: every `REG_SOUND` effect (waves, pips, DTMF, the instruments and their notes, the percussion, mute / unmute, the 1 kHz tone; their data from the ROM image) with `REG_VOL_SOUND`; sample playback (linear, u-law, IMA ADPCM; resampled from 8 to 48 kHz) with `REG_VOL_PB`; `REG_PLAY`, `REG_PLAYBACK_PLAY`, `REG_PLAYBACK_READPTR`, `INT_SOUND`, `INT_PLAYBACK` on the sample that changes them. The host reads the samples with `EveReadAudio` ([usage](usage.md#6-interrupts-touch-and-sound)) |
 | Graphics engine | every FT81x display list command; call stack, macros, context stack; all primitives; all FT812 bitmap formats; `NEAREST` / `BILINEAR`, `BORDER` / `REPEAT`, cells, palettes; scissor, alpha test, stencil, blend, color mask, tag and `REG_TAG`; line cost and budget; `REG_ROTATE` (all eight), `REG_SWIZZLE`, `REG_CSPREAD` |
 | Coprocessor | the ring with faults and recovery; memory commands; `CMD_INFLATE`; matrices; `CMD_TEXT`, `CMD_NUMBER`, fonts (`SETFONT`, `SETFONT2`, `ROMFONT`), `CMD_SETBITMAP`, `CMD_GRADIENT`; the widgets (`CMD_BUTTON`, `CMD_KEYS`, `CMD_PROGRESS`, `CMD_SLIDER`, `CMD_SCROLLBAR`, `CMD_TOGGLE`, `CMD_DIAL`, `CMD_GAUGE`, `CMD_CLOCK`), `CMD_SPINNER`, `CMD_SCREENSAVER`, `CMD_LOGO` (all 128 lists; it ends with `REG_CMD_READ` and `REG_CMD_WRITE` at 0, words written meanwhile are lost), `CMD_SKETCH`, `CMD_CSKETCH`, `CMD_STOP`, `CMD_TRACK`, `CMD_CALIBRATE`, `CMD_TOUCH_TRANSFORM` (the transform worked out as the firmware does, its rounding included), `CMD_SNAPSHOT`, `CMD_SNAPSHOT2`, `CMD_INTERRUPT`, each with the display list words the chip's firmware writes; the media FIFO; `CMD_LOADIMAGE` (PNG, baseline JPEG decoded as the chip's JPEG block does, the chip's limits and output formats, `OPT_FULLSCREEN`); `CMD_PLAYVIDEO`, `CMD_VIDEOSTART`, `CMD_VIDEOFRAME` (M-JPEG AVI); the undocumented command codes as the coprocessor ROM runs them (most complete without effect, a few hang, some fault) |
 | Coprocessor timing | instant by default; `EveSetCoprocessorTiming` makes every command take the clocks the chip's firmware spends on it, to the clock: `REG_CMD_READ` (and `REG_MEDIAFIFO_READ`) move when the firmware moves them; the wake from idle at the phase of the idle loop; commands whose parameters or data come in pieces; the background work between commands (animations, trackers, the `CMD_INTERRUPT` timer); `REG_CLOCK` as `CMD_SKETCH` reads it. Not counted: the JPEG block's own decoding time and `OPT_NOTEAR`'s wait for the scan (see [usage](usage.md#4-time)) |
@@ -20,9 +21,8 @@ The FT812 as the FT81x datasheet and programming guide describe it, and as the c
 | Part | What happens |
 |---|---|
 | Other EVE chips | FT80x, FT810 / 811 / 813 and BT81x are not emulated (`EVE_MODEL_FT812` is the only model) |
-| Touch | the capacitive engine (`REG_CTOUCH_*`); `REG_TOUCH_MODE` and `REG_TOUCH_RZTHRESH` do not gate the panel (observed); `REG_TOUCH_DIRECT_XY` and `REG_TOUCH_DIRECT_Z1Z2` stay 0; with firmware timing, `CMD_CALIBRATE` and `CMD_TOUCH_TRANSFORM` take no clocks of their own |
-| Audio | no samples: playback and sound effects run their timing (read pointer, flags, interrupts) only |
-| Others | NOR flash, `REG_RENDERMODE` 1 (single-line rendering for snapshots), `REG_TAP_CRC` |
+| Touch | `REG_TOUCH_MODE` and `REG_TOUCH_RZTHRESH` do not gate the panel (observed); `REG_TOUCH_DIRECT_XY` and `REG_TOUCH_DIRECT_Z1Z2` stay 0; with firmware timing, `CMD_CALIBRATE` and `CMD_TOUCH_TRANSFORM` take no clocks of their own |
+| Others | `REG_TAP_CRC` reads 0 (its CRC is not documented) |
 
 ## Choices where the documents are silent
 
@@ -112,4 +112,9 @@ The FT812 as the FT81x datasheet and programming guide describe it, and as the c
 
 | Point | Choice |
 |---|---|
-| Sound effect length | 100 ms, then `INT_SOUND` |
+| `REG_PLAY` while an effect plays | reads 0xFF; 0 when it has ended (observed) |
+| Which effects end by themselves | pips, the instruments, the percussion, mute and unmute; the waves (0x00 ... 0x0F, silence 0x00 included), DTMF and 0xF0 play until the next trigger (observed) |
+| A new trigger while an effect plays | the effect fades out within the sample, then the new one starts; `INT_SOUND` for the one that ended |
+| `REG_PLAYBACK_FREQ` outside 8000 ... 48000 | one data sample per output sample, as at 48000 (observed) |
+| u-law decoding | 0x7F reads -1 and 0xFF reads 0 (observed) |
+| `REG_PLAYBACK_PLAY` 0 while playing | stops at once, no `INT_PLAYBACK` |

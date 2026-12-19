@@ -110,6 +110,17 @@ void EveSetOutput(EveChip* chip, uint32_t* framebuffer, uint32_t stridePixels,
                   uint32_t widthCapacity, uint32_t heightCapacity, int drawing);
 uint64_t EveCompletedFrames(const EveChip* chip); /* frames fully scanned out */
 
+/* Sound: the mix of the sound effect (REG_SOUND, REG_PLAY, REG_VOL_SOUND) and the sample
+   playback (REG_PLAYBACK_*, REG_VOL_PB) as signed 16-bit mono samples at
+   EVE_AUDIO_SAMPLE_RATE, made as time moves. Off until the host gives a capacity in samples
+   (0 turns it off again); when the host reads less than comes, the oldest samples are
+   dropped. The engine itself always runs: REG_PLAY, REG_PLAYBACK_PLAY,
+   REG_PLAYBACK_READPTR and the interrupts follow it with the output on or off. Host
+   configuration, not saved with the state. */
+#define EVE_AUDIO_SAMPLE_RATE 48000
+int EveSetAudioOutput(EveChip* chip, size_t capacitySamples); /* 0 = ok */
+size_t EveReadAudio(EveChip* chip, int16_t* samples, size_t maxSamples); /* oldest first */
+
 /* --- State ------------------------------------------------------------------------- */
 
 size_t EveStateSize(const EveChip* chip);          /* fixed for the chip's lifetime */
@@ -118,7 +129,7 @@ int EveLoadState(EveChip* chip, const void* in, size_t size); /* 0 = ok */
 
 typedef struct EveRegion
 {
-    const char* name; /* "RAM_G", "DL0", "DL1", "REG", "CMD", "SPECIAL", "INFLIGHT" */
+    const char* name; /* "RAM_G", "DL0", "DL1", "REG", "CMD", "SPECIAL", "SCREENSHOT", "INFLIGHT" */
     uint8_t* base;
     size_t size;
     const uint64_t* dirty; /* one bit per 4 KB page */

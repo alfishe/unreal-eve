@@ -1,6 +1,6 @@
 # 07 — snapshots
 
-A snapshot is the control state (`EveSaveState`, fixed size) plus the contents of the seven memory regions (`EveGetRegion`), which the host copies itself.
+A snapshot is the control state (`EveSaveState`, fixed size) plus the contents of the eight memory regions (`EveGetRegion`), which the host copies itself.
 
 ## How it works
 
@@ -12,7 +12,7 @@ A snapshot is the control state (`EveSaveState`, fixed size) plus the contents o
 ## Output
 
 ```
-state 9560 bytes; regions: RAM_G 1048576 DL0 8192 DL1 8192 REG 4096 CMD 4096 SPECIAL 4096 INFLIGHT 1114112
+state 9960 bytes; regions: RAM_G 1048576 DL0 8192 DL1 8192 REG 4096 CMD 4096 SPECIAL 4096 SCREENSHOT 16384 INFLIGHT 1114112
 restored to clock 4190400 (was 4190400)
 frame  0: 2D5630E710E0DC83 2D5630E710E0DC83 same
 ...

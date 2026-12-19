@@ -147,7 +147,7 @@ EveSetOutput(chip, frame, t.hsize /* stride */, t.hsize, t.vsize, 1 /* drawing *
 
 `REG_ROTATE`, `REG_SWIZZLE` and `REG_CSPREAD` are applied when the line is written, so the buffer shows what the panel would.
 
-## 6. Interrupts and touch
+## 6. Interrupts, touch and sound
 
 `EveIntAsserted(chip)` is the `INT_N` pin: 1 while `REG_INT_EN` is set and a flag of `REG_INT_FLAGS` is enabled in `REG_INT_MASK`. Software clears the flags by reading `REG_INT_FLAGS` over the bus, as on the board. Poll the pin after `EveAdvance`, or use `EveClocksToNextEvent` to know the next moment it can change.
 
@@ -162,6 +162,19 @@ EveReleaseTouch(chip);                                              /* lifted */
 - `REG_TOUCH_TAG_XY` and `REG_TOUCH_TAG` are looked up when the scan draws the point's line, so they follow at the next frame, and only while the output draws (`EveSetOutput`'s `drawing` = 1). Released, they read `0x80008000` and 0.
 - The trackers of `CMD_TRACK`, `CMD_SKETCH`, `CMD_CSKETCH` and `CMD_CALIBRATE` follow the touch. `CMD_CALIBRATE` needs each tap held 4 frames or more, as on the chip.
 - Until the first call the touch registers are plain registers that keep what the host writes to them. The touch is part of the saved state.
+
+The chip has no capacitive engine (that is the FT811's and FT813's).
+
+**Sound.** The chip makes its sound output as time advances: the sound effects (`REG_SOUND`, `REG_PLAY`; their instruments and percussion are in the ROM image) and the sample playback from `RAM_G` (`REG_PLAYBACK_*`), mixed into one mono stream of 16-bit samples at `EVE_AUDIO_SAMPLE_RATE` (48 000 Hz). The registers and `INT_SOUND` / `INT_PLAYBACK` move on the sample that changes them whether or not the host listens. To hear it:
+
+```c
+EveSetAudioOutput(chip, 48000);          /* keep up to one second of samples; 0 turns it off */
+/* ... EveAdvance ... */
+int16_t samples[1024];
+size_t n = EveReadAudio(chip, samples, 1024);  /* the oldest first; 0 when none are left */
+```
+
+The buffer drops its oldest samples when the host does not read in time. Read after every frame or so and feed the sound card; the chip's clock, not the card's, sets the pace, so a host that runs the chip in real time resamples or pads as it would for any emulated sound chip. The samples kept are not part of the saved state; the sound engine is.
 
 ## 7. Decoders
 
@@ -180,16 +193,16 @@ A host that never uses those commands but built without the decoders can pass st
 
 ## 8. The ROM image
 
-The FT81x ROM area `0x1E0000`–`0x2FFFFF` (1152 KB) holds the ROM fonts 16 to 34, the font table at `ROM_FONTROOT` and a few tables the coprocessor uses. The image is in [`rom/ft81x.rom`](../rom); the library does not embed it, the host loads it and passes it in `EveConfig.romImage`. Its contents belong to Bridgetek (the same image is contained in Bridgetek's own EVE emulator) and are not under the library's MIT license, see [rom/README.md](../rom/README.md). The library keeps the pointer, so the memory must outlive the chip. A shorter image is taken as the end of the area (`0x300000 - size` to `0x2FFFFF`).
+The FT81x ROM area `0x1E0000`–`0x2FFFFF` (1152 KB) holds the ROM fonts 16 to 34, the font table at `ROM_FONTROOT`, a few tables the coprocessor uses and the sound effects' instruments and percussion. The image is in [`rom/ft81x.rom`](../rom); the library does not embed it, the host loads it and passes it in `EveConfig.romImage`. Its contents belong to Bridgetek (the same image is contained in Bridgetek's own EVE emulator) and are not under the library's MIT license, see [rom/README.md](../rom/README.md). The library keeps the pointer, so the memory must outlive the chip. A shorter image is taken as the end of the area (`0x300000 - size` to `0x2FFFFF`).
 
-Without the image the chip runs normally, but ROM reads return 0 (except the font table pointer), so `CMD_TEXT`, `CMD_NUMBER`, a display list that draws ROM font glyphs and `CMD_GRADIENT` draw nothing, and widgets lose their text, shading and round parts, and `CMD_LOGO` its pictures. Example 04 loads `rom/ft81x.rom` (or the file `$EVE_ROM_PATH` names).
+Without the image the chip runs normally, but ROM reads return 0 (except the font table pointer), so `CMD_TEXT`, `CMD_NUMBER`, a display list that draws ROM font glyphs and `CMD_GRADIENT` draw nothing, and widgets lose their text, shading and round parts, `CMD_LOGO` its pictures, and the sound effects are silent (the playback still sounds). Example 04 loads `rom/ft81x.rom` (or the file `$EVE_ROM_PATH` names).
 
 ## 9. Snapshots
 
 The chip's state is two parts:
 
 - the **control state**, a fixed-size block (`EveStateSize`, fixed for the chip's lifetime): `EveSaveState(chip, buffer)` / `EveLoadState(chip, buffer, size)`;
-- **seven memory regions** the host reads and writes in place: `EveRegionCount`, `EveGetRegion(chip, i, &region)` gives each one's name (`RAM_G`, `DL0`, `DL1`, `REG`, `CMD`, `SPECIAL`, `INFLIGHT`), base, size and dirty bits.
+- **eight memory regions** the host reads and writes in place: `EveRegionCount`, `EveGetRegion(chip, i, &region)` gives each one's name (`RAM_G`, `DL0`, `DL1`, `REG`, `CMD`, `SPECIAL`, `SCREENSHOT`, `INFLIGHT`), base, size and dirty bits.
 
 To save: `EveSaveState` and copy every region. To restore: copy every region back, call `EveMemoryRestored`, then `EveLoadState`; it returns 0 on success and refuses a block of another version or chip (see `EveLastError`).
 

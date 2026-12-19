@@ -22,8 +22,9 @@ bool ValidState(const ControlState& state, const EveChip& chip)
         state.version == kStateVersionWithoutFifoTiming && state.size == kStateSizeWithoutFifoTiming;
     const bool oldVideo = state.version == kStateVersionOldVideo && state.size == kStateSizeWithoutTouch;
     const bool withoutTouch = state.version == kStateVersionWithoutTouch && state.size == kStateSizeWithoutTouch;
+    const bool withoutSound = state.version == kStateVersionWithoutSound && state.size == kStateSizeWithoutSound;
     if (!current && !oldVideo && !withoutAnimation && !withoutSketch && !withoutTiming && !withoutFifoTiming &&
-        !withoutTouch)
+        !withoutTouch && !withoutSound)
     {
         SetLastError("EveLoadState: state version or size does not match this library");
         return false;
@@ -73,10 +74,12 @@ int EveLoadState(EveChip* chip, const void* in, size_t size)
     // AnimationState and what follows it (no animation), 9 without the SketchState, 10
     // without the CoproTimingState (REG_CMD_READ is the coprocessor's position), 11 without
     // the FifoTimingState (REG_MEDIAFIFO_READ is), 12 and 13 without the TouchState (the
-    // trackers' cost is taken again at the next poll). Before 13 the VideoState was another.
+    // trackers' cost is taken again at the next poll), 14 without the SoundState (the sound
+    // engine starts idle). Before 13 the VideoState was another.
     if (in == nullptr || (size != sizeof(ControlState) && size != kStateSizeWithoutAnimation &&
                           size != kStateSizeWithoutSketch && size != kStateSizeWithoutTiming &&
-                          size != kStateSizeWithoutFifoTiming && size != kStateSizeWithoutTouch))
+                          size != kStateSizeWithoutFifoTiming && size != kStateSizeWithoutTouch &&
+                          size != kStateSizeWithoutSound))
     {
         SetLastError("EveLoadState: wrong state size");
         return 1;
@@ -88,10 +91,12 @@ int EveLoadState(EveChip* chip, const void* in, size_t size)
         return 1;
     if (state.version < kStateVersionWithoutTouch)
         state.copro.video = VideoState{}; // a video in flight is not carried over
+    const bool withoutSound = state.version < kStateVersion;
     state.version = kStateVersion;
     state.size = sizeof(ControlState);
     chip->state = state;
     StateLoaded(*chip);
+    AudioStateLoaded(*chip, withoutSound);
     return 0;
 }
 

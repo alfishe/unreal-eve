@@ -42,6 +42,10 @@ constexpr uint32_t kRamCmdSize = 4 * 1024;
 constexpr uint32_t kRamCmdMask = kRamCmdSize - 1;
 constexpr uint32_t kSpecialBase = 0x309000;
 constexpr uint32_t kSpecialSize = 4 * 1024;
+// The snapshot line of REG_RENDERMODE 1 (FT800's RAM_SCREENSHOT moved as the other regions;
+// not in the FT81x map, observed): up to 4096 pixels of 4 bytes.
+constexpr uint32_t kRamScreenshotBase = 0x3C2000;
+constexpr uint32_t kRamScreenshotSize = 16 * 1024;
 
 constexpr uint32_t kPageSize = 4096;
 constexpr uint32_t kPageShift = 12;
@@ -103,7 +107,8 @@ enum class RegEffect : uint8_t
     CmdDl,         // display list offset set by the host
     Play,          // sound effect start
     PlaybackPlay,  // audio playback start
-    MediafifoWrite // media FIFO data arrived
+    MediafifoWrite, // media FIFO data arrived
+    Snapshot        // REG_RENDERMODE / REG_SNAPSHOT: a snapshot line the host asks for
 };
 
 enum RegFlags : uint8_t
@@ -144,7 +149,7 @@ const ChipTable& GetChipTable(EveModel model);
 
 enum RegionId : uint8_t
 {
-    RegionRamG, RegionDl0, RegionDl1, RegionReg, RegionCmd, RegionSpecial, RegionInflight,
+    RegionRamG, RegionDl0, RegionDl1, RegionReg, RegionCmd, RegionSpecial, RegionScreenshot, RegionInflight,
     RegionCount
 };
 
@@ -270,12 +275,61 @@ struct GraphicsContext
 
 struct AudioState
 {
-    uint64_t effectEndsAt;     // clocksSinceReset when the sound effect ends, 0 = none
-    uint64_t playbackClocks;   // clocks since playback start
-    uint64_t playbackSamples;  // samples consumed at the last update
-    uint8_t effectPlaying;
-    uint8_t playbackPlaying;
-    uint8_t reserved0[6];
+    uint64_t reserved0[4]; // version 14 and before: the timing-only engine (SoundState since 15)
+};
+
+// The sound engine (eve-audio.cpp, eve-audio-synth.cpp), one step per 48 kHz sample.
+constexpr uint32_t kSynthPartials = 16;
+constexpr uint32_t kSynthSineEntries = 257; // the ROM's quarter-turn sine table and its end
+
+// The sound effect program: where it stopped at its last output sample, and its variables.
+struct SynthState
+{
+    uint16_t amplitude[kSynthPartials]; // partial levels of the additive voice
+    uint16_t increment[kSynthPartials]; // partial phase steps
+    uint16_t phase[kSynthPartials];
+    uint16_t levelFrom[kSynthPartials]; // envelope: the level the segment leaves ...
+    uint16_t levelTo[kSynthPartials];   // ... and the one it goes to
+    uint16_t out;          // the last output sample
+    uint16_t counter;      // free-running sample count of the wave effects
+    uint16_t wavePhase;
+    uint16_t waveIncrement;
+    uint16_t count;        // samples left (pips), segments left (instruments), bytes left (percussion)
+    uint16_t dataAddress;  // byte address of the next envelope or percussion byte
+    uint16_t time;         // sample within an envelope segment
+    uint16_t ramp;         // mute ramp position
+    uint16_t rampEnd;
+    uint16_t value;        // the percussion sample being repeated
+    uint8_t at;            // SynthAt: the effect running (or idle)
+    uint8_t step;          // position inside the effect
+    uint8_t kind;          // wave form of a 0x0X effect
+    uint8_t go;            // pips: no new trigger came
+    uint8_t repeat;        // percussion: outputs of the current sample, tone: phase step
+    uint8_t trigger;       // a REG_PLAY write the program has not taken yet
+    uint8_t nextClass;     // the next sound class the dispatcher tests
+    uint8_t reserved0;
+};
+
+// Sample playback (REG_PLAYBACK_*).
+struct PlaybackState
+{
+    double time;          // since the current sample, seconds (resampling)
+    int32_t predictor;    // IMA ADPCM
+    int32_t stepIndex;
+    uint32_t readptr;
+    int16_t previous;     // resampling: the samples around the output time
+    int16_t current;
+    uint8_t highNibble;   // ADPCM: the next sample is the byte's high nibble
+    uint8_t startPending; // a REG_PLAYBACK_PLAY write the engine has not taken yet
+    uint8_t reserved0[2];
+};
+
+struct SoundState
+{
+    SynthState synth;
+    PlaybackState playback;
+    uint64_t samples;       // output samples since reset
+    uint64_t clockFraction; // clocks x sample rate not yet a whole sample
 };
 
 // --- Coprocessor ----------------------------------------------------------------------
@@ -505,12 +559,13 @@ struct ControlState
     CoproTimingState timing;   // version 11
     InterruptTimerState timer; // version 11
     FifoTimingState fifoTiming; // version 12
-    TouchState touch;           // last: version 14
+    TouchState touch;           // version 14
+    SoundState sound;           // last: version 15
 };
 static_assert(std::is_trivially_copyable<ControlState>::value, "ControlState must be trivially copyable");
 
 constexpr uint32_t kStateMagic = 0x31455645; // "EVE1"
-constexpr uint32_t kStateVersion = 14; // 8: FrameMetricsState, 9: AnimationState, 10: SketchState, 11: CoproTimingState, InterruptTimerState, 12: FifoTimingState, 13: VideoState's fields, 14: TouchState
+constexpr uint32_t kStateVersion = 15; // 8: FrameMetricsState, 9: AnimationState, 10: SketchState, 11: CoproTimingState, InterruptTimerState, 12: FifoTimingState, 13: VideoState's fields, 14: TouchState, 15: SoundState
 constexpr uint32_t kStateVersionWithoutAnimation = 8;
 constexpr size_t kStateSizeWithoutAnimation = offsetof(ControlState, animation);
 constexpr uint32_t kStateVersionWithoutSketch = 9;
@@ -522,6 +577,8 @@ constexpr size_t kStateSizeWithoutFifoTiming = offsetof(ControlState, fifoTiming
 constexpr uint32_t kStateVersionOldVideo = 12; // as 13, VideoState with other fields
 constexpr uint32_t kStateVersionWithoutTouch = 13;
 constexpr size_t kStateSizeWithoutTouch = offsetof(ControlState, touch);
+constexpr uint32_t kStateVersionWithoutSound = 14;
+constexpr size_t kStateSizeWithoutSound = offsetof(ControlState, sound);
 
 struct PaletteCache
 {
@@ -627,6 +684,18 @@ struct EveChip
     uint32_t imagePalette[EveLib::kPaletteEntries]; // its palette, for indexed PNG
     uint8_t imagePaletteBytes[2 * EveLib::kPaletteEntries]; // that palette as the firmware writes it
     bool imageDecoded;                       // imageBuffer holds the image in flight
+
+    // Derived sound state. The ROM's sine table for the effect program; the host's output
+    // ring (EveSetAudioOutput); the next sample at which an effect or a playback ends, found
+    // by running a copy of the engine ahead, valid while its inputs (audioEventKey) stay.
+    int16_t synthSine[EveLib::kSynthSineEntries];
+    std::unique_ptr<int16_t[]> audioRing;
+    size_t audioRingSize = 0;
+    size_t audioRingStart = 0;
+    size_t audioRingCount = 0;
+    mutable bool audioEventValid = false;
+    mutable uint64_t audioEventSample = 0;
+    mutable uint64_t audioEventKey[4] = {};
 
     // Derived drawing state.
     std::unique_ptr<uint8_t[]> lineColor;    // line buffers (kMaxLineWidth pixels)
@@ -757,11 +826,32 @@ void GetTiming(const EveChip& chip, EveTiming& out);
 // --- Audio (eve-audio.cpp) -------------------------------------------------------------------
 
 void AudioReset(EveChip& chip);
-void AudioStartEffect(EveChip& chip);
-void AudioStartPlayback(EveChip& chip);
-void AudioAdvance(EveChip& chip, uint64_t clocks); // time moved; end what completes
+void AudioInit(EveChip& chip);          // tables from the ROM (EveCreate)
+void AudioStateLoaded(EveChip& chip, bool withoutSound); // after EveLoadState (an older record: no SoundState)
+void AudioStartEffect(EveChip& chip);   // REG_PLAY written with bit 0 set
+void AudioPlaybackWritten(EveChip& chip, uint32_t value); // REG_PLAYBACK_PLAY written
+void AudioAdvance(EveChip& chip, uint64_t clocks); // time moved: render the samples it covers
 uint64_t AudioClocksToNextEvent(const EveChip& chip);
 uint32_t AudioReadPointer(const EveChip& chip);
+
+// The sound effect program (eve-audio-synth.cpp).
+struct SynthTables
+{
+    const EveChip* chip;  // the ROM: the program's data
+    const int16_t* sine;  // kSynthSineEntries
+};
+struct SynthIo
+{
+    uint16_t sound;       // REG_SOUND
+    uint8_t volume;       // REG_VOL_SOUND
+    bool playStored;      // the program stored REG_PLAY ...
+    uint8_t play;         // ... this value
+    bool effectEnded;     // an effect ended (REG_PLAY back to 0)
+};
+void SynthReset(const SynthTables& tables, SynthState& synth);
+void SynthStep(const SynthTables& tables, SynthState& synth, SynthIo& io); // one output sample
+bool SynthMayEnd(const SynthState& synth); // an effect that ends by itself is running
+bool SynthIdle(const SynthState& synth);   // waiting, no trigger
 
 // --- Coprocessor (eve-copro.cpp) ---------------------------------------------------------------
 
@@ -791,6 +881,9 @@ void CatchUp(EveChip& chip);                  // draw every line sampled up to n
 void FrameStart(EveChip& chip);               // new frame: nothing drawn yet
 void DisplayListSwapped(EveChip& chip, bool changed); // a new active list (changed: other words)
 const uint8_t* DrawSnapshotLine(EveChip& chip, uint32_t line, uint32_t& width); // RGBA, probe buffers
+// REG_RENDERMODE 1 and REG_SNAPSHOT 1: line REG_SNAPY in REG_SNAPFORMAT into RAM_SCREENSHOT,
+// REG_SNAPSHOT back to 0 (eve-copro-mem.cpp).
+void HostSnapshot(EveChip& chip);
 void DrawingInvalidate(EveChip& chip);        // derived drawing state is stale (restore)
 void GetLineCost(const EveChip& chip, uint32_t line, EveLineCost& out);
 void FoldFrameMetrics(EveChip& chip);          // the frame's line costs into state.metrics (frame end)

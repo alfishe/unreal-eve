@@ -20,15 +20,15 @@ flowchart LR
 
 A chip (`EveChip`) has three kinds of data:
 
-- **Memory regions**: `RAM_G` (1 MB), the two display list buffers `DL0` / `DL1`, the registers `REG`, the command ring `CMD`, the `SPECIAL` page (media FIFO pointers and the other registers outside `RAM_REG`) and `INFLIGHT`, the working memory of long coprocessor operations. Every write goes through one path that marks a dirty bit per 4 KB page.
-- **The control state**: one trivially copyable structure with everything else the chip remembers - power and clock, the SPI transaction in progress, scan position, the graphics context, bitmap handles, the coprocessor's position inside its current command, audio timing, the last frame's metrics.
+- **Memory regions**: `RAM_G` (1 MB), the two display list buffers `DL0` / `DL1`, the registers `REG`, the command ring `CMD`, the `SPECIAL` page (media FIFO pointers and the other registers outside `RAM_REG`), `SCREENSHOT` (the line `REG_RENDERMODE` 1 captures) and `INFLIGHT`, the working memory of long coprocessor operations. Every write goes through one path that marks a dirty bit per 4 KB page.
+- **The control state**: one trivially copyable structure with everything else the chip remembers - power and clock, the SPI transaction in progress, scan position, the graphics context, bitmap handles, the coprocessor's position inside its current command, the sound engine, the last frame's metrics.
 - **Derived data**: caches the library rebuilds from the two above whenever it needs to - decode tables, the recorded walk of the display list, which lines can be kept, palettes in use. None of it is saved.
 
 That split is what makes snapshots simple: the control state plus the regions is the whole chip ([§6](#6-state)).
 
 ## 2. Time
 
-The chip has one clock, the system clock. `EveAdvance(clocks)` moves it forward in steps that end at the next event: a line coming due, the end of a frame, a coprocessor step whose cost has elapsed, an audio or sound effect boundary. Each step advances, in order, the scan, the audio engine and the coprocessor. `EveClocksToNextEvent` reports the length of the next step, so a host can skip to it.
+The chip has one clock, the system clock. `EveAdvance(clocks)` moves it forward in steps that end at the next event: a line coming due, the end of a frame, a coprocessor step whose cost has elapsed, the sample on which a sound effect or a playback ends. Each step advances, in order, the scan, the audio engine and the coprocessor. `EveClocksToNextEvent` reports the length of the next step, so a host can skip to it.
 
 The scan counts pixel clocks over `REG_HCYCLE` × `REG_VCYCLE` (pixel clock = system clock / `REG_PCLK`). The frame event - `REG_FRAMES` increments, a pending `DLSWAP_FRAME` swap happens, `INT_SWAP` rises, the host's completed-frame count increases - happens at the end of the last visible line. `REG_PCLK` = 0 stops the scan; `REG_CLOCK` keeps counting.
 
@@ -99,4 +99,4 @@ The control state is versioned and records the chip model; `EveLoadState` refuse
 - No threads: everything runs inside the host's calls, on the host's thread.
 - Memory: the regions and line buffers are allocated when the chip is created; the drawing caches grow to the size a display list needs in its first frames and then stay.
 - No host knowledge: the library does not know which machine it is in. Clock rates, the ROM, decoders and the frame buffer come from the host.
-- No sound: the audio engine's timing runs (read pointer, flags, interrupts), but no samples are produced.
+- Sound: one output sample per 1/48 000 s of chip time; while nothing plays and the host does not take the output, the engine only moves its time.

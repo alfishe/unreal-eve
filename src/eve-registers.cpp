@@ -19,9 +19,9 @@ constexpr RegInfo kFt812Registers[kRegCount] = {
     {Reg::Frames,           0x302004, 0,          0xFFFFFFFF, kRo, RegEffect::None, "REG_FRAMES"},
     {Reg::Clock,            0x302008, 0,          0xFFFFFFFF, kRo | RegComputed, RegEffect::None, "REG_CLOCK"},
     {Reg::Frequency,        0x30200C, 60000000,   kFrequencyMask, 0, RegEffect::None, "REG_FREQUENCY"},
-    {Reg::RenderMode,       0x302010, 0,          0x1,        0, RegEffect::None, "REG_RENDERMODE"},
+    {Reg::RenderMode,       0x302010, 0,          0x1,        0, RegEffect::Snapshot, "REG_RENDERMODE"},
     {Reg::SnapY,            0x302014, 0,          0x7FF,      0, RegEffect::None, "REG_SNAPY"},
-    {Reg::Snapshot,         0x302018, 0,          0x1,        0, RegEffect::None, "REG_SNAPSHOT"},
+    {Reg::Snapshot,         0x302018, 0,          0x1,        0, RegEffect::Snapshot, "REG_SNAPSHOT"},
     {Reg::SnapFormat,       0x30201C, 0,          0x3F,       0, RegEffect::None, "REG_SNAPFORMAT"},
     {Reg::CpuReset,         0x302020, kCpuResetResetValue, 0x7, 0, RegEffect::CpuReset, "REG_CPURESET"},
     {Reg::TapCrc,           0x302024, 0,          0xFFFFFFFF, kRo, RegEffect::None, "REG_TAP_CRC"},
@@ -50,7 +50,7 @@ constexpr RegInfo kFt812Registers[kRegCount] = {
     {Reg::VolPb,            0x302080, 0xFF,       0xFF,       0, RegEffect::None, "REG_VOL_PB"},
     {Reg::VolSound,         0x302084, 0xFF,       0xFF,       0, RegEffect::None, "REG_VOL_SOUND"},
     {Reg::Sound,            0x302088, 0,          0xFFFF,     0, RegEffect::None, "REG_SOUND"},
-    {Reg::Play,             0x30208C, 0,          0x1,        0, RegEffect::Play, "REG_PLAY"},
+    {Reg::Play,             0x30208C, 0,          0xFF,       0, RegEffect::Play, "REG_PLAY"},
     {Reg::GpioDir,          0x302090, 0,          0xFF,       0, RegEffect::None, "REG_GPIO_DIR"},
     {Reg::Gpio,             0x302094, 0,          0xFF,       0, RegEffect::None, "REG_GPIO"},
     {Reg::GpioxDir,         0x302098, 0,          0xFFFF,     0, RegEffect::None, "REG_GPIOX_DIR"},
@@ -64,7 +64,7 @@ constexpr RegInfo kFt812Registers[kRegCount] = {
     {Reg::PlaybackFreq,     0x3020C0, 8000,       0xFFFF,     0, RegEffect::None, "REG_PLAYBACK_FREQ"},
     {Reg::PlaybackFormat,   0x3020C4, 0,          0x3,        0, RegEffect::None, "REG_PLAYBACK_FORMAT"},
     {Reg::PlaybackLoop,     0x3020C8, 0,          0x1,        0, RegEffect::None, "REG_PLAYBACK_LOOP"},
-    {Reg::PlaybackPlay,     0x3020CC, 0,          0x1,        0, RegEffect::PlaybackPlay, "REG_PLAYBACK_PLAY"},
+    {Reg::PlaybackPlay,     0x3020CC, 0,          0xFF,       0, RegEffect::PlaybackPlay, "REG_PLAYBACK_PLAY"},
     {Reg::PwmHz,            0x3020D0, 250,        0x3FFF,     0, RegEffect::None, "REG_PWM_HZ"},
     {Reg::PwmDuty,          0x3020D4, 128,        0xFF,       0, RegEffect::None, "REG_PWM_DUTY"},
     {Reg::Macro0,           0x3020D8, 0,          0xFFFFFFFF, kDr, RegEffect::None, "REG_MACRO_0"},
@@ -303,7 +303,10 @@ void CommitRegister(EveChip& chip, const RegInfo& info, uint32_t oldValue)
             AudioStartEffect(chip);
         break;
     case RegEffect::PlaybackPlay:
-        AudioStartPlayback(chip);
+        AudioPlaybackWritten(chip, value);
+        break;
+    case RegEffect::Snapshot:
+        HostSnapshot(chip);
         break;
     }
 }

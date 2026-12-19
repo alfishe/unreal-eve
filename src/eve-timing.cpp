@@ -32,6 +32,9 @@ void FrameEvent(EveChip& chip)
 {
     ScanState& scan = chip.state.scan;
     CatchUp(chip);
+    // REG_RENDERMODE 1: the frame is not made: no swap, REG_FRAMES stays (observed).
+    if (RegGet(chip, Reg::RenderMode) & 1)
+        return;
     if (scan.dlswapPending == 2)
         ApplySwap(chip);
     ++scan.frames;

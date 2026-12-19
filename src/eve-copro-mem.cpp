@@ -421,6 +421,20 @@ void SnapshotApply(EveChip& chip)
 
 } // namespace
 
+void HostSnapshot(EveChip& chip)
+{
+    static_assert(kSnapshotMaxBytes == kRamScreenshotSize, "RAM_SCREENSHOT holds the widest line");
+    if (!(RegGet(chip, Reg::RenderMode) & 1) || !(RegGet(chip, Reg::Snapshot) & 1))
+        return;
+    const uint32_t line = RegGet(chip, Reg::SnapY);
+    uint32_t width = 0;
+    const uint8_t* rgba = DrawSnapshotLine(chip, line, width);
+    Region& region = chip.regions[RegionScreenshot];
+    SnapshotFormat(rgba, width, RegGet(chip, Reg::SnapFormat), line, region.base);
+    region.MarkDirtyRange(0, region.size);
+    RegSet(chip, Reg::Snapshot, 0);
+}
+
 bool MemBegin(EveChip& chip)
 {
     CoproState& c = chip.state.copro;

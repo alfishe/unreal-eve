@@ -184,11 +184,6 @@ constexpr bool kInflateZlibHeader = true;
 // CMD_MEMCPY copies forward, byte by byte.
 // CMD_MEDIAFIFO sets READ = WRITE = ptr.
 
-// --- Audio -----------------------------------------------------------------------------
-
-// A non-silent sound effect ends after this time and raises INT_SOUND. Not documented.
-constexpr uint32_t kSoundEffectDurationMs = 100;
-
 // --- State -----------------------------------------------------------------------------
 
 // Capacity of the INFLIGHT state region: the largest image file the chip accepts plus the
