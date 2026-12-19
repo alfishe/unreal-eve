@@ -413,9 +413,8 @@ bool JpegLoadHeaders(const uint8_t* file, size_t size, uint32_t options, bool ma
                     return false; // 8-bit tables 0 and 1 only
                 for (uint32_t k = 0; k < kBlock; ++k)
                     regs[R::kQuantTables + kBlock * table + k] = static_cast<uint8_t>(byte());
+                // Shorter than its tables: the firmware reads on (the next "table" faults)
                 left -= static_cast<int32_t>(1 + kBlock);
-                if (left < 0)
-                    return false; // the firmware reads on past the segment
             }
         }
         else if (marker == kDht)
@@ -424,9 +423,8 @@ bool JpegLoadHeaders(const uint8_t* file, size_t size, uint32_t options, bool ma
             while (left != 0 && !failed)
             {
                 const uint32_t count = LoadTable(byte, regs);
+                // Shorter than its tables: the firmware reads on
                 left -= static_cast<int32_t>(1 + kCodeLengths + count);
-                if (left < 0)
-                    return false; // the firmware reads on past the segment
             }
         }
         else if (marker == kDri)
@@ -446,8 +444,14 @@ bool JpegLoadHeaders(const uint8_t* file, size_t size, uint32_t options, bool ma
                 regs[R::kHuffSelect + id] = static_cast<uint8_t>(byte());
             }
             constexpr uint32_t kSpectralEnd = 63;
-            if (byte() != 0 || byte() != kSpectralEnd || byte() != 0 || failed || !frame)
+            if (byte() != 0 || byte() != kSpectralEnd || byte() != 0 || failed)
                 return false; // baseline: Ss 0, Se 63, Ah Al 0
+            if (!frame)
+            {
+                // Without SOF0 the block's registers from before give the frame (observed)
+                image.width = Load32(regs + R::kWidth);
+                image.height = Load32(regs + R::kHeight);
+            }
             image.dataBegin = pos;
             return image.width != 0 && image.height != 0;
         }

@@ -26,6 +26,9 @@ public:
     // The firmware waits for ring data in its scan's word loop (not in the byte reader).
     bool WaitsInWordLoop() const { return item_ == Item::WordHead; }
 
+    // The frame in the block's registers: a file without SOF0 decodes with it
+    void SetFrame(uint32_t width, uint32_t height);
+
 protected:
     // A frame of a video: its markers from the loop's top on, without the magic.
     void BeginMarkers();
@@ -91,8 +94,6 @@ private:
     uint32_t count_;         // the item's repetitions left
     uint32_t valueBytes_;    // DHT: the values' bytes after their words
     uint32_t width_, height_;
-    bool frame_;             // SOF0 seen
-    bool scanned_;           // SOS seen
     uint32_t batch_;         // the next word of a batch of 8
     uint64_t batchStart_;    // its loop's start
 };

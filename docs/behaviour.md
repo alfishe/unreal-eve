@@ -100,6 +100,13 @@ The FT812 as the FT81x datasheet and programming guide describe it, and as the c
 | `CMD_MEMCRC` | CRC-32 as zlib computes it |
 | `REG_CMD_DL` after fault recovery | unchanged |
 | `CMD_INFLATE` input | a zlib stream with its 2-byte header |
+| JPEG without a scan | `CMD_LOADIMAGE` and the video commands end with no image and no display list words (observed) |
+| JPEG without SOF0 | decoded with the width and height left in the JPEG block's registers by the last image (observed) |
+| JPEG `DQT` / `DHT` shorter than their tables | read on past the segment, as the chip does (observed) |
+| `CMD_PLAYVIDEO` / `CMD_VIDEOFRAME` with firmware timing | start before all their parameters are in the ring; `CMD_VIDEOFRAME` waits for its pointer word later (observed) |
+| `CMD_SKETCH` / `CMD_CSKETCH` line with firmware timing | the drawing's time counted per step; the rate sizes the step from `REG_CLOCK` as the chip reads it (observed) |
+| Wake from idle with firmware timing | depends on which look of the idle loop sees the new words: 11 and 19 clocks after a command's end, then after 63 and the hook, then every 36 and the hook (observed) |
+| A parameter or `CMD_MEMWRITE` data word that comes late, with firmware timing | seen at the next look of a wait loop like the idle one; the first `CMD_TRACK` clears the tracker table before it reads its parameters (observed) |
 
 ### Audio
 

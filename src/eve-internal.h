@@ -438,7 +438,10 @@ struct CoproTimingState
     uint8_t woke;         // the coprocessor left its idle wait: the next step pays the wake
     uint8_t trackerReady; // CMD_TRACK has cleared the firmware's tracker table since CMD_COLDSTART
     uint8_t stall;        // 1 + the parameters read when the command waited for the rest (0: none)
+    uint8_t tailIsWork;   // the clocks after the last publication are work before the idle loop
     uint64_t charged;     // firmware clocks since the last publication
+    uint64_t idleSince;   // when its last step ended and it went round its idle loop
+    uint64_t idleFirstHook, idleLoopHook; // the hook's clocks in the loop's first round, then
 };
 
 // CMD_INTERRUPT with a delay: the firmware arms a timer and goes on; its wait loops raise
@@ -572,6 +575,16 @@ struct EveChip
     bool unpublished;     // the step's data word is not published (it moves with a later one)
     uint64_t stallClock;  // state.totalClocks when the command began to wait for its parameters
     uint64_t waitBegan;   // ... when it began to wait at all (the first of those waits)
+    uint64_t wakeCredit;  // a wake early in the idle loop: clocks off the step's charge
+    uint64_t waitLoopSince; // the phase of the firmware's loop in that wait: when it began
+    uint64_t waitStart;     // a command waiting for its parameters: when the firmware began it
+    uint64_t waitLoopAfter; // ... and from then to its wait loop (0: a wait not timed by it)
+    uint32_t waitCommand;   // ... and that command
+    uint64_t earlyStartClock;   // when CMD_PLAYVIDEO published its code before its options came
+    bool earlyStartPublish;     // that publication is the step planned
+    bool pointerLate;           // CMD_VIDEOFRAME began without its pointer: it reads it at its end
+    bool pointerWaiting;        // ... and waits for it since pointerWaitBegan
+    uint64_t pointerWaitBegan;
     uint8_t lastStall;    // the wait before it, which time passed in (timing.stall's coding)
     uint8_t resumeMark;   // a command's own split of its cost at that wait: ResumeMark
     uint64_t resumeClocks;

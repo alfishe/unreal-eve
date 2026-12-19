@@ -955,6 +955,11 @@ constexpr uint32_t kPositionShift = 16, kPositionYMask = 0xFFFF;
 int32_t PositionX(uint32_t xy) { return static_cast<int32_t>(xy) >> kPositionShift; }
 int32_t PositionY(uint32_t xy) { return static_cast<int32_t>(xy & kPositionYMask); }
 
+// Firmware timing: the line hook reads REG_CLOCK this much after the hook's start, and stores
+// it as the time of the drawing at its end; the commands store it this much before their end.
+constexpr uint32_t kSketchClockRead = 22;
+constexpr uint32_t kSketchClockStamp = 65, kCsketchClockStamp = 63;
+
 int32_t SketchLerp(int32_t from, int32_t to, int32_t t)
 {
     return from + static_cast<int32_t>((static_cast<int64_t>(to - from) * t) >> kSketchFractionBits);
@@ -983,17 +988,30 @@ void SketchFrame(EveChip& chip, bool line)
     }
     if (static_cast<int32_t>(position | last) <= 0) // drawn only while touched before and now
         return;
+    // The step along the way: per the time since the last drawing at the rate, else one step
+    FirmwareSketchLine drawn{};
     int32_t step = kSketchOne;
+    const uint32_t now = ClockNow(chip) + (chip.firmwareTiming ? kSketchClockRead : 0);
     if (s.rate != 0)
     {
-        const uint32_t clocks = ClockNow(chip) - s.lastClock;
-        step = MulDivValue(kSketchOne, static_cast<int32_t>(RegGet(chip, Reg::Frequency)),
-                              static_cast<int32_t>(clocks * s.rate));
+        const int32_t frequency = static_cast<int32_t>(RegGet(chip, Reg::Frequency));
+        const int32_t elapsed = static_cast<int32_t>((now - s.lastClock) * s.rate);
+        step = MulDivValue(kSketchOne, frequency, elapsed);
+        drawn.mulDivClocks = FirmwareMulDivRun(kSketchOne, frequency, elapsed).clocks;
+        drawn.rated = true;
     }
     step = step > kSketchSmallestStep ? step : kSketchSmallestStep;
+    drawn.l8 = s.format == kSketchL8;
     for (int32_t t = 0; t < kSketchOne; t += step)
-        SketchAt(chip, SketchLerp(PositionX(position), PositionX(last), t), SketchLerp(PositionY(position), PositionY(last), t));
-    s.lastClock = ClockNow(chip);
+    {
+        const uint32_t written = SketchAt(chip, SketchLerp(PositionX(position), PositionX(last), t),
+                                          SketchLerp(PositionY(position), PositionY(last), t));
+        ++drawn.steps;
+        drawn.written += written;
+    }
+    const uint64_t clocks = FirmwareSketchLineClocks(drawn);
+    chip.sketchHookClocks += clocks;
+    s.lastClock = ClockNow(chip) + (chip.firmwareTiming ? static_cast<uint32_t>(clocks) : 0);
 }
 
 } // namespace
@@ -1078,8 +1096,14 @@ void StartSketch(EveChip& chip)
         line = (RegGet(chip, Reg::TouchConfig) & kTouchConfigResistive) == 0;
         s.rate = kSketchDefaultRate;
     }
+    // The firmware stamps the start of the way near the command's end (the clocks charged
+    // before it and its own cost still run after this)
     s.lastClock = ClockNow(chip);
+    if (chip.firmwareTiming)
+        s.lastClock += static_cast<uint32_t>(chip.state.timing.charged + chip.charge) -
+                       (c.command == kCmdCsketch ? kCsketchClockStamp : kSketchClockStamp);
     chip.state.animation.kind = line ? kAnimationSketchLine : kAnimationSketch;
+    chip.sketchHookClocks = FirmwareSketchHookClocks(line, false, s.format == kSketchL8, 0); // nothing new yet
 }
 
 void SketchReset(EveChip& chip)

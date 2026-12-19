@@ -121,7 +121,6 @@ void JpegClockModel::Begin(uint32_t options, const Screen& screen, uint64_t poll
     left_ = 0;
     count_ = valueBytes_ = 0;
     width_ = height_ = 0;
-    frame_ = scanned_ = false;
     batch_ = 0;
     batchStart_ = 0;
 }
@@ -129,14 +128,17 @@ void JpegClockModel::Begin(uint32_t options, const Screen& screen, uint64_t poll
 void JpegClockModel::BeginMarkers()
 {
     item_ = Item::Marker;
-    frame_ = scanned_ = false;
+}
+
+void JpegClockModel::SetFrame(uint32_t width, uint32_t height)
+{
+    width_ = width;
+    height_ = height;
 }
 
 bool JpegClockModel::ImageEnd(Cursor& k)
 {
-    // Before a scan the command ends with no image (the emulator faults on it)
-    if (!scanned_)
-        return false;
+    // Before a scan too: the command ends with no image, as long after
     k.clock += kEoiToEnd;
     RingPublish(k, k.clock);
     phase_ = Phase::Done;
@@ -321,9 +323,9 @@ bool JpegClockModel::DqtWord(Cursor& k)
     if (--count_ != 0)
         return true;
     k.clock += kDqtTableEnd;
+    // A segment shorter than its tables: the firmware reads on, a table at a time (the next
+    // one's byte, a marker's 0xFF, faults)
     left_ -= kDqtTableBytes;
-    if (left_ < 0)
-        return false;
     if (left_ != 0)
     {
         item_ = Item::DqtTable;
@@ -350,7 +352,6 @@ bool JpegClockModel::SofHead(Cursor& k)
         return true;
     width_ = width;
     height_ = height;
-    frame_ = true;
     count_ = components;
     if (count_ != 0)
     {
@@ -443,8 +444,7 @@ bool JpegClockModel::DhtByte(Cursor& k)
 bool JpegClockModel::DhtEnd(Cursor& k)
 {
     k.clock += kDhtTableEnd;
-    if (left_ < 0)
-        return false;
+    // Shorter than its tables: the firmware reads on, a table at a time
     if (left_ != 0)
     {
         item_ = Item::DhtHead;
@@ -514,8 +514,8 @@ bool JpegClockModel::SosTail(Cursor& k)
     if (al != 0)
         return FaultAt(k, k.clock + kAlCheck);
     k.clock += kSosAlAfter;
-    // No frame: the firmware decodes with the registers as they are (the emulator faults)
-    if (!frame_ || width_ == 0 || height_ == 0 || (options_ & kOptWaitDisplay))
+    // An empty frame: the firmware decodes with it (the emulator faults)
+    if (width_ == 0 || height_ == 0 || (options_ & kOptWaitDisplay))
         return false;
     k.clock += kToScale + FullscreenClocks(width_, height_);
     if (options_ & kOptNodl)
@@ -525,7 +525,6 @@ bool JpegClockModel::SosTail(Cursor& k)
                                 ? kFullscreenList + ((screen_.rotate & kRotateSwapsSides) ? kSidesSwapped : 0)
                                 : 0);
     k.clock += kToScan;
-    scanned_ = true;
     item_ = Item::ScanByte;
     return true;
 }

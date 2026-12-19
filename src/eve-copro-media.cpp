@@ -49,6 +49,7 @@ constexpr uint8_t kJpegMarker = 0xFF;
 constexpr uint8_t kJpegSoi = 0xD8, kJpegEoi = 0xD9, kJpegSos = 0xDA, kJpegStuffing = 0x00, kJpegTem = 0x01;
 constexpr uint8_t kJpegRst0 = 0xD0, kJpegRst7 = 0xD7;
 constexpr uint32_t kMarkerBytes = 2;
+constexpr uint8_t kJpegDqt = 0xDB, kJpegDhtMarker = 0xC4;
 constexpr uint32_t kBitsPerByte = 8;
 
 // kFault: firmware timing found the file faulting; the fault comes after the step's clocks
@@ -178,6 +179,37 @@ FileKind Kind(const uint8_t* data, uint32_t size)
 }
 
 // Advance the parser over the collected bytes; true with `end` when the file is complete.
+constexpr int32_t kSegmentEnds = 0, kSegmentIncomplete = 1, kSegmentFaults = 2;
+
+// DQT / DHT from `pos` (after the length) as the firmware reads them: where they end, or the
+// DQT table byte it faults on, or more bytes needed
+int32_t TableSegmentEnd(const uint8_t* data, uint32_t size, uint32_t start, uint32_t length, bool dqt, uint32_t& pos)
+{
+    constexpr int64_t kLengthBytes = 2;
+    constexpr uint32_t kDqtTableBytes = 65, kDhtHeadBytes = 17, kDhtCountsAt = 1;
+    int64_t left = static_cast<int64_t>(length) - kLengthBytes;
+    pos = start;
+    while (left != 0)
+    {
+        if (pos >= size)
+            return kSegmentIncomplete;
+        uint32_t bytes = kDqtTableBytes;
+        if (dqt && (data[pos] >> 1) != 0)
+            return kSegmentFaults; // 8-bit tables 0 and 1 only
+        if (!dqt)
+        {
+            if (pos + kDhtHeadBytes > size)
+                return kSegmentIncomplete;
+            bytes = kDhtHeadBytes;
+            for (uint32_t k = kDhtCountsAt; k < kDhtHeadBytes; ++k)
+                bytes += data[pos + k];
+        }
+        pos += bytes;
+        left -= bytes;
+    }
+    return pos > size ? kSegmentIncomplete : kSegmentEnds;
+}
+
 bool FindEnd(CoproState& c, const uint8_t* data, uint32_t size, FileKind kind, uint32_t& end)
 {
     if (kind == FileKind::Png)
@@ -239,6 +271,23 @@ bool FindEnd(CoproState& c, const uint8_t* data, uint32_t size, FileKind kind, u
         if (c.scanPos + 2 * kMarkerBytes > size)
             return false;
         const uint32_t length = LoadBe16(data + c.scanPos + kMarkerBytes);
+        if (b == kJpegDqt || b == kJpegDhtMarker)
+        {
+            // The firmware reads their tables by their contents while its count of the length
+            // is not 0: a segment shorter than its tables goes on into what follows
+            uint32_t pos = 0;
+            const int32_t found = TableSegmentEnd(data, size, c.scanPos + 2 * kMarkerBytes, length, b == kJpegDqt, pos);
+            if (found == kSegmentIncomplete)
+                return false;
+            if (found == kSegmentFaults)
+            {
+                // Its word is taken whole before the check
+                end = std::min(size, (pos + kRingWordBytes) & ~(kRingWordBytes - 1));
+                return true;
+            }
+            c.scanPos = pos;
+            continue;
+        }
         c.scanPos += kMarkerBytes + length;
         if (b == kJpegSos)
             c.scanEntropy = 1;
@@ -377,6 +426,11 @@ constexpr uint32_t kLayoutChipBytes = 0xFF;
 
 // A JPEG with the built-in decoder: the firmware's header parse into the JPEG block's
 // registers, then the block's decode; false = the firmware faults.
+uint32_t JpegRegister(const EveChip& chip, uint32_t offset)
+{
+    return LoadLe32(chip.regions[RegionReg].base + (JpegRegisters::kBase - kRamRegBase) + offset);
+}
+
 bool DecodeJpegAsChip(EveChip& chip, bool remember, bool mono)
 {
     CoproState& c = chip.state.copro;
@@ -388,9 +442,9 @@ bool DecodeJpegAsChip(EveChip& chip, bool remember, bool mono)
                                        c.command == kCmdLoadimage, regs, image);
     StoreLe32(regs + JpegRegisters::kDestination, ImageDestination(c));
     regRegion.MarkDirtyRange(kOffset, JpegRegisters::kSize);
-    if (image.noScan && c.command != kCmdLoadimage)
+    if (image.noScan)
     {
-        // A video goes on after a frame without a scan
+        // EOI before a scan: no picture; a video goes on, CMD_LOADIMAGE ends (FinishImage)
         c.flightWidth = c.flightHeight = 0;
         return true;
     }
@@ -701,6 +755,14 @@ bool WritePixels(EveChip& chip, uint32_t units)
 void FinishImage(EveChip& chip)
 {
     CoproState& c = chip.state.copro;
+    if (c.flightWidth == 0)
+    {
+        // A JPEG without a scan: the firmware ends the command with nothing written or
+        // emitted, the last image's state as it was (observed)
+        chip.imageDecoded = false;
+        CompleteCommand(chip);
+        return;
+    }
     c.imageAddress = c.params[0] + PaletteBytes(c);
     c.imageWidth = c.flightWidth;
     c.imageHeight = c.flightHeight;
@@ -1064,6 +1126,7 @@ enum VideoStage : uint8_t
     kVidWrite = 14,
     kVidPad = 15,      // the byte after a frame of an odd size
     kVidFault = 16,    // firmware timing: a fault, once its clocks have passed
+    kVidPointer = 17,  // CMD_VIDEOFRAME begun without its pointer: it reads it now
 };
 
 constexpr uint32_t kWordMask = kRingWordBytes - 1;
@@ -1208,6 +1271,11 @@ void ChunkDone(EveChip& chip, uint32_t bytes)
     case kCmdVideoframe:
         if (v.frames == 0 && v.remaining != 0)
             return;
+        if (chip.pointerLate)
+        {
+            c.stage = kVidPointer;
+            return;
+        }
         // Not 0 while more of the file follows [PG §5.23]: the bytes left
         WriteMemory32(chip, c.params[1], v.remaining);
         VideoEnd(chip);
@@ -1674,7 +1742,7 @@ bool VideoFollowed(const EveChip& chip)
 void VideoRunHeld(EveChip& chip)
 {
     CoproState& c = chip.state.copro;
-    while (c.command != 0 && c.phase != EVE_COPRO_FAULT && !WaitsForDisplay(c))
+    while (c.command != 0 && c.phase != EVE_COPRO_FAULT && !WaitsForDisplay(c) && c.stage != kVidPointer)
     {
         if (c.stage == kVidWrite)
         {
@@ -1873,13 +1941,24 @@ uint64_t VideoStartClocks(EveChip& chip)
     const VideoClockModel::Command command = play ? VideoClockModel::Command::Play
                                              : frame ? VideoClockModel::Command::Frame : VideoClockModel::Command::Start;
     const uint64_t clocks = chip.videoClocks->BeginVideo(command, options, screen, FirmwarePollClocksAsIs(chip));
+    chip.videoClocks->SetFrame(JpegRegister(chip, JpegRegisters::kWidth), JpegRegister(chip, JpegRegisters::kHeight));
     // The last parameter is read after the first publication: CMD_PLAYVIDEO's options after
     // the tables, CMD_VIDEOFRAME's pointer at its end
-    f.ringLag = play || frame ? 1 : 0;
+    f.ringLag = play || (frame && !chip.pointerLate) ? 1 : 0;
     if (frame)
     {
         f.holdRing = 1;
         return clocks;
+    }
+    if (play && CommandWordPublished(chip))
+    {
+        // It began before its options came and published its code then; the tables were
+        // loaded meanwhile, up to the read of the options; a wait there ends as they come
+        const uint64_t before = VideoClockModel::OptionsRead() - VideoClockModel::StartPublish();
+        const uint64_t loaded = std::min(chip.state.totalClocks - chip.earlyStartClock, before);
+        ChargeAfter(chip, clocks - VideoClockModel::StartPublish() - loaded);
+        chip.state.timing.stall = 0; // the wait is taken
+        return 0;
     }
     ChargeAfter(chip, clocks - VideoClockModel::StartPublish());
     return VideoClockModel::StartPublish();
@@ -1914,6 +1993,7 @@ bool MediaBegin(EveChip& chip)
             const ImageClockModel::Screen screen{RegGet(chip, Reg::Hsize), RegGet(chip, Reg::Vsize), RegGet(chip, Reg::Rotate)};
             chip.pngClocks->Begin(c.params[1], screen);
             chip.jpegClocks->Begin(c.params[1], screen, FirmwarePollClocksAsIs(chip));
+            chip.jpegClocks->SetFrame(JpegRegister(chip, JpegRegisters::kWidth), JpegRegister(chip, JpegRegisters::kHeight));
             chip.imageClocks = chip.pngClocks.get();
         }
         return false;
@@ -1929,8 +2009,51 @@ bool MediaBegin(EveChip& chip)
     }
 }
 
+// CMD_VIDEOFRAME's pointer, read at its end when the command began without it (after the
+// steps of the media FIFO's last word)
+bool PointerNext(const EveChip& chip)
+{
+    const CoproState& c = chip.state.copro;
+    return c.command == kCmdVideoframe && c.stage == kVidPointer && chip.state.fifoTiming.ringStep == 0;
+}
+
+StepPlan PointerPlan(EveChip& chip)
+{
+    if (RingWordsAvailable(chip) != 0)
+        return StepPlan{true, 1, 0};
+    if (!chip.pointerWaiting)
+    {
+        chip.pointerWaiting = true;
+        chip.pointerWaitBegan = chip.state.totalClocks;
+    }
+    chip.state.copro.phase = EVE_COPRO_WAITING_DATA;
+    return NotReady();
+}
+
+void PointerApply(EveChip& chip)
+{
+    CoproState& c = chip.state.copro;
+    c.params[1] = RingWordAt(chip, 0);
+    SetRingRead(chip, RingRead(chip) + kRingWordBytes);
+    if (chip.pointerWaiting && chip.firmwareTiming)
+    {
+        // The firmware's work before the read overlapped the wait; it ends this long after
+        // the pointer comes, not before its usual time
+        uint64_t& charged = chip.state.timing.charged;
+        const uint64_t waited = chip.state.totalClocks - chip.pointerWaitBegan;
+        const uint64_t exit = VideoClockModel::PointerWaitExit();
+        charged = charged > waited + exit ? charged - waited : exit;
+    }
+    chip.pointerLate = false;
+    chip.pointerWaiting = false;
+    WriteMemory32(chip, c.params[1], c.video.remaining);
+    VideoEnd(chip);
+}
+
 StepPlan MediaPlan(EveChip& chip)
 {
+    if (PointerNext(chip))
+        return PointerPlan(chip);
     switch (chip.state.copro.command)
     {
     case kCmdLoadimage: return LoadImagePlan(chip);
@@ -1943,6 +2066,8 @@ StepPlan MediaPlan(EveChip& chip)
 
 void MediaApply(EveChip& chip, uint32_t units)
 {
+    if (PointerNext(chip))
+        return PointerApply(chip);
     switch (chip.state.copro.command)
     {
     case kCmdLoadimage:

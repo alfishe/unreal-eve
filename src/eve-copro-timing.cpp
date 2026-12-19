@@ -212,7 +212,9 @@ constexpr uint64_t kMemwriteEmpty = 121;     // + 1 in byte mode
 constexpr uint64_t kMemwriteFirst = 144;   // the command and its first data word
 constexpr uint64_t kMemwriteWord = 42;
 constexpr uint64_t kMemwriteWordTail = 19;
-constexpr uint64_t kMemwriteWaitExit = 62; // from a word's arrival to its publication
+// A data word that is not there: the firmware waits for it in a loop like the idle one,
+// which begins this long before the word's usual publication
+constexpr uint64_t kMemwriteLookToPublish = 28;
 constexpr uint64_t kMemwriteByteWord = 87;
 constexpr uint64_t kMemwriteByteTail = 45;
 constexpr uint64_t kMemwriteTailByte = 5;
@@ -220,6 +222,18 @@ constexpr uint64_t kMemwriteTailByte = 5;
 bool MemwriteByteMode(const CoproState& c)
 {
     return ((c.params[0] | c.params[1]) & kWordAlignMask) != 0;
+}
+
+// The clocks of a data word: the first with the command's own work
+uint64_t MemwriteWordClocks(const CoproState& c, bool first)
+{
+    return first ? kMemwriteFirst : MemwriteByteMode(c) ? kMemwriteByteWord : kMemwriteWord;
+}
+
+// From the wait's beginning (the last word's publication) to its loop's beginning
+int64_t MemwriteWaitLoop(uint64_t wordClocks)
+{
+    return static_cast<int64_t>(wordClocks) - static_cast<int64_t>(kMemwriteLookToPublish);
 }
 
 } // namespace
@@ -695,13 +709,15 @@ uint64_t ScreensaverHookClocks(const EveChip& chip)
 }
 
 // CMD_SKETCH / CMD_CSKETCH and their hook. A new position in points: L1 sets a bit or
-// not, L8 adds to each of five bytes inside the bitmap. The line hook's drawing is not
-// measured (the reference runs it while idle, where it does not show on the bus).
+// not, L8 adds to each of five bytes inside the bitmap. The line hook draws the way from the
+// last position in steps of a point each (L1 sets a bit, L8 adds five bytes).
 constexpr uint64_t kSketchLineCommand = 255, kSketchPointsCommand = 240, kCsketchCommand = 239;
 constexpr uint32_t kTouchConfigResistive = 0x8000; // REG_TOUCH_CONFIG: CMD_SKETCH draws points
 constexpr uint64_t kSketchLineHook = 33, kSketchPointsHook = 15;
 constexpr uint64_t kSketchL1Miss = 81, kSketchL1Set = 112;
 constexpr uint64_t kSketchL8Point = 416, kSketchL8Byte = 15;
+constexpr uint64_t kSketchLineDrawn = 63, kSketchLineRated = 21;
+constexpr uint64_t kSketchLineStep = 192, kSketchLineL8Step = 335, kSketchLineL1Set = 31;
 
 uint64_t FirmwareSnapshotLineClocks(uint32_t to, uint32_t from, uint32_t bytes)
 {
@@ -717,6 +733,85 @@ uint64_t FirmwareSketchHookClocks(bool line, bool changed, bool l8, uint32_t wri
     if (l8)
         return kSketchL8Point + kSketchL8Byte * written;
     return written != 0 ? kSketchL1Set : kSketchL1Miss;
+}
+
+uint64_t FirmwareSketchLineClocks(const FirmwareSketchLine& line)
+{
+    const uint64_t rated = line.rated ? kSketchLineRated + line.mulDivClocks : 0;
+    const uint64_t points = line.l8 ? kSketchLineL8Step * line.steps + kSketchL8Byte * line.written
+                                    : kSketchLineL1Set * line.written;
+    return kSketchLineDrawn + rated + kSketchLineStep * line.steps + points;
+}
+
+// The firmware's idle loop after a command's end: it looks at REG_CMD_WRITE after 11 and 19
+// clocks, after 63 and the hook, then once a round (the hook and 36 clocks). From the look that
+// sees new words to the command's start: a little shorter from the first, longer from the
+// second, than the steady rounds'. A command's own cost counts from the end of the first look.
+constexpr uint64_t kIdleFirstLook = 11, kIdleSecondLook = 19, kIdleThirdLook = 63, kIdleRound = 36;
+constexpr int64_t kIdleFirstLookStart = -11, kIdleSecondLookStart = 1, kIdleLookStart = -2;
+constexpr uint32_t kIdleCountedLook = 3; // a look past the second: the rounds' phase
+
+int64_t FirmwareWakeClocks(int64_t since, uint64_t firstHook, uint64_t loopHook, uint64_t hook)
+{
+    const auto wait = [&](int64_t look) { return look - since; };
+    if (since < static_cast<int64_t>(kIdleFirstLook))
+        return wait(kIdleFirstLook) + kIdleFirstLookStart;
+    if (since < static_cast<int64_t>(kIdleSecondLook))
+        return wait(kIdleSecondLook) + kIdleSecondLookStart;
+    const int64_t third = static_cast<int64_t>(kIdleThirdLook + firstHook);
+    if (since < third)
+        return wait(third) + kIdleLookStart;
+    // the round the word came in runs the hook as it is now
+    const int64_t round = static_cast<int64_t>(kIdleRound + loopHook);
+    const int64_t look = third + (1 + (since - third) / round) * round;
+    return wait(look) + static_cast<int64_t>(hook) - static_cast<int64_t>(loopHook) + kIdleLookStart;
+}
+
+// A parameter's wait loop begins after the command's work before it and the wake's part
+constexpr int64_t kWaitLoopAfterWork = static_cast<int64_t>(kIdleRound) + kIdleLookStart;
+
+uint64_t FirmwareWaitLoopHook(const EveChip& chip, uint32_t command)
+{
+    // The first CMD_TRACK has made the tracker table its wait loop polls
+    const bool tracking = command == kCmdTrack && chip.state.timing.trackerReady == 0;
+    return FirmwarePollClocksAsIs(chip) + (tracking ? kDlstartTrackers : 0);
+}
+
+uint64_t FirmwareWaitLoopAfterWork(const EveChip& chip, uint32_t command, uint32_t paramsRead)
+{
+    uint64_t gone = FirmwareResumeGone(command, paramsRead);
+    if (command == kCmdTrack && paramsRead < kTrackParameters)
+    {
+        // The first one clears the tracker table first
+        const bool ready = chip.state.timing.trackerReady != 0;
+        gone = (ready ? kTrack : kTrackFirst) - kTrackResumeLeft[paramsRead];
+    }
+    return gone != 0 ? gone + static_cast<uint64_t>(kWaitLoopAfterWork) : 0;
+}
+
+uint64_t FirmwareWaitCountedClocks(const EveChip& chip)
+{
+    const CoproState& c = chip.state.copro;
+    const CoproTimingState& t = chip.state.timing;
+    const uint64_t hook = chip.waitLoopAfter != 0 ? FirmwareWaitLoopHook(chip, chip.waitCommand) : FirmwarePollClocksAsIs(chip);
+    const int64_t loop = c.command == kCmdMemwrite && t.stall == kMemwriteDataWait
+                             ? MemwriteWaitLoop(MemwriteWordClocks(c, c.done == 0))
+                             : 0; // a parameter's: EveChip::waitLoopSince is its loop's beginning
+    return static_cast<uint64_t>(loop) + FirmwareIdleLookClocks(kIdleCountedLook, hook, hook);
+}
+
+uint64_t FirmwareIdleLookClocks(uint32_t look, uint64_t firstHook, uint64_t loopHook)
+{
+    if (look <= 1)
+        return kIdleFirstLook;
+    if (look == 2)
+        return kIdleSecondLook;
+    return kIdleThirdLook + firstHook + (look - 3) * (kIdleRound + loopHook);
+}
+
+uint64_t FirmwareIdleCountedClocks(uint64_t firstHook)
+{
+    return kIdleThirdLook + firstHook;
 }
 
 uint64_t AnimationHookClocks(const EveChip& chip)
@@ -766,10 +861,24 @@ constexpr ResumeSplit kResumeSplits[] = {
     {kCmdSnapshot, false, 1, {15}},        {kCmdSnapshot2, false, 4, {20, 56, 84, 133}},
     {kCmdInflate, false, 1, {15}},          {kCmdLoadimage, false, 2, {15, 51}},
     {kCmdMediafifo, false, 2, {15, 45}},
+    {kCmdVideoframe, false, 1, {15}},
 };
 constexpr uint64_t kResumeFirstParameter = 15; // the commands that read inputs, then write
 constexpr uint64_t kResumeSecondParameter = 41;
 constexpr uint64_t kResumeResultLeft = 69;     // a result: what is left after its word comes
+
+uint64_t FirmwareResumeGone(uint32_t command, uint32_t paramsRead)
+{
+    if (command == kCmdRegread || command == kCmdMemcrc)
+    {
+        const uint32_t inputs = command == kCmdRegread ? 1 : 2;
+        return paramsRead >= inputs ? 0 : paramsRead == 0 ? kResumeFirstParameter : kResumeSecondParameter;
+    }
+    for (const ResumeSplit& split : kResumeSplits)
+        if (split.command == command && paramsRead < split.count && !split.left)
+            return split.clocks[paramsRead];
+    return 0;
+}
 
 uint64_t FirmwareResumeClocks(uint32_t command, uint32_t paramsRead, uint64_t clocks, bool& known)
 {
@@ -880,15 +989,28 @@ uint64_t ResumeCharge(EveChip& chip, uint32_t command, uint64_t charge, bool& kn
     const uint8_t mark = chip.resumeMark;
     chip.resumeMark = kResumeNone;
     known = true;
+    const uint64_t after = chip.waitLoopAfter;
+    chip.waitLoopAfter = 0;
+    if (after != 0)
+    {
+        // Seen at the wait loop's next look (at once if it came before the loop)
+        const uint64_t hook = FirmwarePollClocksAsIs(chip);
+        const int64_t clocks = static_cast<int64_t>(charge > after ? charge - after : 0) +
+                               FirmwareWakeClocks(static_cast<int64_t>(chip.state.totalClocks - chip.waitLoopSince), hook, hook, hook);
+        return clocks > 0 ? static_cast<uint64_t>(clocks) : 0;
+    }
     if (mark == kResumeGone)
         return charge > chip.resumeClocks ? charge - chip.resumeClocks : 0;
     if (mark == kResumeLeft)
         return std::min(charge, chip.resumeClocks);
     if (command == kCmdMemwrite && chip.state.timing.stall == kMemwriteDataWait)
     {
-        // The word is published this long after it comes; not before its usual time
-        const uint64_t waited = chip.state.totalClocks - chip.waitBegan;
-        return charge > waited + kMemwriteWaitExit ? charge - waited : kMemwriteWaitExit;
+        // Seen at the wait loop's next look; not before its usual time
+        const int64_t waited = static_cast<int64_t>(chip.state.totalClocks - chip.waitLoopSince);
+        const uint64_t hook = FirmwarePollClocksAsIs(chip);
+        const int64_t left = static_cast<int64_t>(kMemwriteLookToPublish) +
+                             FirmwareWakeClocks(waited - MemwriteWaitLoop(charge), hook, hook, hook);
+        return left > 0 ? static_cast<uint64_t>(left) : 0;
     }
     const uint32_t paramsRead = chip.state.timing.stall - 1u;
     if (command == kCmdSetrotate)
@@ -1002,11 +1124,12 @@ void ChargeMemwriteWord(EveChip& chip, uint32_t wordIndex, bool last)
 {
     const CoproState& c = chip.state.copro;
     const bool byteMode = MemwriteByteMode(c);
-    Charge(chip, wordIndex == 0 ? kMemwriteFirst : byteMode ? kMemwriteByteWord : kMemwriteWord);
+    Charge(chip, MemwriteWordClocks(c, wordIndex == 0));
     if (!last)
         return;
     const uint32_t lastBytes = c.params[1] - kRingWordBytes * wordIndex;
     ChargeAfter(chip, byteMode ? kMemwriteByteTail + kMemwriteTailByte * lastBytes : kMemwriteWordTail);
+    chip.state.timing.tailIsWork = 1;
 }
 
 bool FirmwarePublishesEachWord(uint32_t code)

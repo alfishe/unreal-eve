@@ -480,7 +480,10 @@ StepPlan MemPlan(EveChip& chip)
         if (units == 0)
         {
             // The firmware waits for the first data word with the header read
-            NoteParameterWait(chip, c.done == 0 ? kMemwriteHeaderWords : kMemwriteDataWait);
+            if (c.done == 0)
+                NoteParameterWait(chip, kMemwriteHeaderWords, c.command);
+            else
+                NoteParameterWait(chip, kMemwriteDataWait);
             c.phase = EVE_COPRO_WAITING_DATA;
             return NotReady();
         }

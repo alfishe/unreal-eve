@@ -28,6 +28,8 @@ constexpr uint32_t kHeaderSize = 56, kHeaderWords = 14;
 // word stores REG_CMD_READ.
 constexpr uint64_t kStartPublish = 117;
 constexpr uint64_t kPlayToChunk = 8813, kStartToChunk = 8797, kFrameToChunk = 82;
+constexpr uint64_t kPlayOptionsToChunk = 157; // CMD_PLAYVIDEO reads its options this much before
+constexpr uint64_t kFramePointerWaitExit = 63;
 
 // A chunk's header: type and size, then the type's test; to the next reader call
 constexpr uint64_t kRiffBefore = 20, kRiffAfter = 8;
@@ -110,6 +112,16 @@ uint32_t HeldBytes(uint8_t byteState)
 uint64_t VideoClockModel::StartPublish()
 {
     return kStartPublish;
+}
+
+uint64_t VideoClockModel::OptionsRead()
+{
+    return kPlayToChunk - kPlayOptionsToChunk;
+}
+
+uint64_t VideoClockModel::PointerWaitExit()
+{
+    return kFramePointerWaitExit;
 }
 
 uint64_t VideoClockModel::BeginVideo(Command command, uint32_t options, const Screen& screen, uint64_t pollClocks)

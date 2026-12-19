@@ -37,6 +37,10 @@ public:
     // CMD_PLAYVIDEO and CMD_VIDEOSTART load the standard Huffman tables first; reading them
     // stores REG_CMD_READ (past the command's word): the clocks to that.
     static uint64_t StartPublish();
+    // CMD_PLAYVIDEO's start to the read of its options (the tables are loaded before)
+    static uint64_t OptionsRead();
+    // CMD_VIDEOFRAME's end after a wait for its pointer, from the pointer's arrival
+    static uint64_t PointerWaitExit();
 
     void SetDisplay(const Display& display) { display_ = display; }
 

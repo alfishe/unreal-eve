@@ -128,10 +128,12 @@ inline void Charge(EveChip& chip, uint64_t clocks)
 }
 
 // Clocks spent after the step's publication; they delay the next one unless the
-// coprocessor goes idle first.
+// coprocessor goes idle first (then they are spent waiting for media FIFO data; or, marked
+// with CoproTimingState::tailIsWork, before the idle loop).
 inline void ChargeAfter(EveChip& chip, uint64_t clocks)
 {
     chip.chargeAfter += clocks;
+    chip.state.timing.tailIsWork = 0;
 }
 
 // The clocks of a word fed to a stream model (CMD_INFLATE, CMD_LOADIMAGE): up to its
@@ -148,9 +150,24 @@ inline void ChargeWord(EveChip& chip, const InflateClockModel::Answer& a)
     chip.unpublished = true;
 }
 
+// The wake from idle for a command word that came `since` clocks after the last step ended:
+// the firmware sees it at the next look of its idle loop, whose rounds run the hook
+// (`firstHook` clocks in the first, which sees what the command left, `loopHook` while nothing
+// is new, `hook` in the round the word came in). Signed: a word that came within the first
+// round shortens the command's start.
+int64_t FirmwareWakeClocks(int64_t since, uint64_t firstHook, uint64_t loopHook, uint64_t hook);
+// When the idle loop makes its look number `look` (from 1), after its beginning.
+uint64_t FirmwareIdleLookClocks(uint32_t look, uint64_t firstHook, uint64_t loopHook);
+// A command waiting for ring data: clocks from EveChip::waitLoopSince to a point just past a
+// look of its wait loop (where a test host that stops the firmware while it waits finds it).
+uint64_t FirmwareWaitCountedClocks(const EveChip& chip);
+
+// Clocks from a command's end to the idle loop's third look (where a test host that stops
+// the idle firmware finds it).
+uint64_t FirmwareIdleCountedClocks(uint64_t firstHook);
+
 namespace FirmwareClocks
 {
-constexpr uint64_t kWake = 34;            // idle wait -> the first command word
 constexpr uint64_t kDisplayListWord = 48; // a ring word that is not a command
 constexpr uint64_t kSwappedSide = 1; // a side of the screen looked up with the sides swapped
 // CMD_LOGO without its muldivs: the pictures' inflate and what is before it, a byte of the
@@ -170,6 +187,15 @@ uint64_t AnimationHookClocks(const EveChip& chip);
 uint64_t AnimationPollClocks(EveChip& chip);
 // The sketch hook: a line or points; the touch position changed; L8; the bytes written.
 uint64_t FirmwareSketchHookClocks(bool line, bool changed, bool l8, uint32_t written);
+// The line hook's drawing of the way from the last position: its steps, the bytes they wrote
+// and (with a rate) the clocks of the muldiv that sized the step.
+struct FirmwareSketchLine
+{
+    bool rated, l8;
+    uint64_t mulDivClocks;
+    uint32_t steps, written;
+};
+uint64_t FirmwareSketchLineClocks(const FirmwareSketchLine& line);
 // CMD_SNAPSHOT / SNAPSHOT2, a line: its fixed part and the copy of `bytes` from the line
 // buffer (`from` bytes into it) to `to`.
 uint64_t FirmwareSnapshotLineClocks(uint32_t to, uint32_t from, uint32_t bytes);
@@ -180,6 +206,13 @@ constexpr int32_t kScreensaverYRate = 0x487, kScreensaverYPeriod = 0x28B;
 // before the wait is gone by the time the rest comes. Returns the clocks left of `clocks`
 // (the command's cost); `known` false: no measured split yet, the clocks unchanged.
 uint64_t FirmwareResumeClocks(uint32_t command, uint32_t paramsRead, uint64_t clocks, bool& known);
+// The clocks a command has done when it waits for parameter `paramsRead` (0: not one of those).
+uint64_t FirmwareResumeGone(uint32_t command, uint32_t paramsRead);
+// From a command's start to the beginning of the loop that waits for parameter `paramsRead`
+// (0: a wait not timed by that loop).
+uint64_t FirmwareWaitLoopAfterWork(const EveChip& chip, uint32_t command, uint32_t paramsRead);
+// The hook's clocks in a command's wait loop for its parameters.
+uint64_t FirmwareWaitLoopHook(const EveChip& chip, uint32_t command);
 
 // A command whose split depends on its parameters states it as it works out its cost: of
 // what is charged in the step, `clocks` were gone (ResumeGone) or are left (ResumeLeft)
@@ -202,7 +235,9 @@ inline void ResumeMark(EveChip& chip, uint32_t param, uint8_t kind, uint64_t clo
 uint64_t ResumeCharge(EveChip& chip, uint32_t command, uint64_t charge, bool& known);
 // The command waits with `words` of it there (the command word and parameters, or, for
 // data, its header): the firmware timing's record of where.
-void NoteParameterWait(EveChip& chip, uint32_t words);
+void NoteParameterWait(EveChip& chip, uint32_t words, uint32_t command = 0); // command: one waiting for its parameters
+// CMD_PLAYVIDEO waiting for its options with firmware timing: REG_CMD_READ already past its code
+bool CommandWordPublished(const EveChip& chip);
 // The command waits for the rest of its string: the words of it there count as parameters.
 void NoteStringWait(EveChip& chip);
 // The string of TEXT, BUTTON, TOGGLE or KEYS starting `beforeEnd` bytes before the end of

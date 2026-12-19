@@ -5,6 +5,7 @@
 // step's cost, waits until the cost has elapsed, then applies the step. With all costs
 // zero it runs everything that is in the ring at once.
 #include "eve-copro.h"
+#include "eve-video-timing.h"
 
 #include <initializer_list>
 
@@ -167,6 +168,17 @@ void CmdEmptyIfDrained(EveChip& chip)
 void Publish(EveChip& chip)
 {
     CoproTimingState& t = chip.state.timing;
+    if (chip.earlyStartPublish)
+    {
+        // CMD_PLAYVIDEO's code, its options not there yet: the firmware loads the tables
+        // before it reads them (StartsBeforeParameters)
+        chip.earlyStartPublish = false;
+        chip.earlyStartClock = chip.state.totalClocks;
+        t.read = RingRead(chip);
+        t.ahead = 1;
+        RegSet(chip, Reg::CmdRead, (t.read + kRingWordBytes) & kRamCmdMask);
+        return;
+    }
     FifoTimingState& f = chip.state.fifoTiming;
     if (f.ahead)
     {
@@ -203,6 +215,8 @@ void AfterStep(EveChip& chip, CoproStep step, uint32_t command)
     CoproTimingState& t = chip.state.timing;
     uint64_t charge = chip.charge;
     const uint64_t after = chip.chargeAfter;
+    charge -= std::min(charge, chip.wakeCredit);
+    chip.wakeCredit = 0;
     // `command`: the one the step belonged to (it may have completed in it)
     if (t.stall != 0 && charge != 0 && command != 0)
     {
@@ -268,6 +282,9 @@ uint64_t TimerClocksLeft(const EveChip& chip)
 
 namespace
 {
+
+int64_t WakeClocks(EveChip& chip);
+uint64_t AddWake(uint64_t clocks, int64_t wake);
 
 // The firmware's wait loops raise INT_CMDFLAG once the armed timer is due.
 void PollTimer(EveChip& chip)
@@ -469,6 +486,35 @@ void ApplyBody(EveChip& chip, uint32_t units)
     }
 }
 
+// With firmware timing CMD_PLAYVIDEO begins on its code alone: the firmware loads the
+// standard Huffman tables and publishes the code before it reads the options. What it does
+// before is a step that publishes; VideoStartClocks takes the time since off the tables.
+// CMD_VIDEOFRAME begins without its pointer, which it reads at its end (MediaPlan).
+bool StartsBeforeParameters(EveChip& chip, uint32_t code, uint32_t words, StepPlan& plan)
+{
+    constexpr uint32_t kVideoframeWithoutPointer = 2;
+    if (chip.firmwareTiming && code == kCmdVideoframe && words == kVideoframeWithoutPointer)
+    {
+        chip.pointerLate = true;
+        chip.pointerWaiting = false;
+        chip.state.copro.step = CoproStep::Start;
+        plan = StepPlan{true, words, chip.costs.command};
+        return true;
+    }
+    if (!chip.firmwareTiming || code != kCmdPlayvideo || words != 1 || CommandWordPublished(chip))
+        return false;
+    CoproTimingState& t = chip.state.timing;
+    uint64_t clocks = t.charged + chip.costs.command + VideoClockModel::StartPublish();
+    if (t.woke)
+        clocks = AddWake(clocks, WakeClocks(chip));
+    t.charged = 0;
+    t.woke = 0;
+    chip.earlyStartPublish = true;
+    chip.state.copro.step = CoproStep::Publish;
+    plan = StepPlan{true, 0, clocks};
+    return true;
+}
+
 StepPlan PlanNext(EveChip& chip)
 {
     CoproState& c = chip.state.copro;
@@ -492,9 +538,12 @@ StepPlan PlanNext(EveChip& chip)
         return StepPlan{true, 1, chip.costs.displayListWord};
     }
     const CommandInfo& info = InfoFor(word);
+    StepPlan early{};
+    if (info.kind != CommandKind::Unknown && words < 1u + info.fixedWords && StartsBeforeParameters(chip, word, words, early))
+        return early;
     if (info.kind != CommandKind::Unknown && words < 1u + info.fixedWords)
     {
-        NoteParameterWait(chip, words);
+        NoteParameterWait(chip, words, word);
         c.phase = EVE_COPRO_WAITING_DATA;
         AnimationFrame(chip);
         return NotReady();
@@ -568,6 +617,23 @@ void ApplyStep(EveChip& chip)
     }
 }
 
+// The wake from idle by the phase of the firmware's idle loop; it runs the hook
+int64_t WakeClocks(EveChip& chip)
+{
+    const CoproTimingState& t = chip.state.timing;
+    const uint64_t hook = FirmwarePollClocks(chip);
+    return FirmwareWakeClocks(static_cast<int64_t>(chip.state.totalClocks - t.idleSince), t.idleFirstHook,
+                              t.idleLoopHook, hook);
+}
+
+uint64_t AddWake(uint64_t clocks, int64_t wake)
+{
+    if (wake >= 0)
+        return clocks + static_cast<uint64_t>(wake);
+    const uint64_t credit = static_cast<uint64_t>(-wake);
+    return clocks > credit ? clocks - credit : 0;
+}
+
 // Run the coprocessor with a budget of clocks: apply every step whose cost elapses within
 // it, plan the next one, stop when the coprocessor waits or the budget is spent.
 void Pump(EveChip& chip, uint64_t budget)
@@ -605,7 +671,22 @@ void Pump(EveChip& chip, uint64_t budget)
                 PollTimer(chip);
             if (c.phase == EVE_COPRO_IDLE)
             {
+                // The idle loop begins: its first round's hook sees what the command left. A
+                // step's tail of work comes before it; a media command's tail is spent in its
+                // waits for FIFO data: taken as idle for long.
+                CoproTimingState& t = chip.state.timing;
+                if (chip.firmwareTiming && !t.woke)
+                {
+                    t.idleFirstHook = FirmwarePollClocks(chip);
+                    t.idleLoopHook = FirmwarePollClocks(chip);
+                    t.idleSince = chip.state.totalClocks - budget;
+                    if (t.tailIsWork)
+                        t.idleSince += t.charged;
+                    else if (t.charged != 0)
+                        t.idleSince -= FirmwareIdleCountedClocks(t.idleFirstHook);
+                }
                 chip.state.timing.charged = 0; // the tail of the last step ends in the wait
+                chip.state.timing.tailIsWork = 0;
                 chip.state.timing.woke = 1;    // (also through a wait for the rest of a command)
             }
             break;
@@ -631,14 +712,26 @@ void Pump(EveChip& chip, uint64_t budget)
         {
             // What the firmware had to do before the wait it did during it; its wait for ring
             // data runs the hook poll (trackers, timer, animation) before it looks again
+            // (the waits that count their loop's rounds have it all in their phase)
             CoproTimingState& t = chip.state.timing;
             t.charged -= std::min(t.charged, chip.state.totalClocks - chip.waitBegan);
-            t.charged += FirmwarePollClocks(chip);
+            const bool rounds = (c.command == kCmdMemwrite && t.stall == kMemwriteDataWait) || chip.waitLoopAfter != 0;
+            if (chip.waitLoopAfter != 0)
+                t.charged = 0;
+            if (!rounds)
+                t.charged += FirmwarePollClocks(chip);
         }
         // The wake from idle; not when the coprocessor goes on inside a command (it woke when
         // the command's first words came)
         if (chip.firmwareTiming && chip.state.timing.woke && !resumed)
-            chip.state.timing.charged += FirmwareClocks::kWake + FirmwarePollClocks(chip);
+        {
+            // early in the loop's first round: the start is shorter, taken off what it charges
+            const int64_t wake = WakeClocks(chip);
+            if (wake >= 0)
+                chip.state.timing.charged += static_cast<uint64_t>(wake);
+            else
+                chip.wakeCredit = static_cast<uint64_t>(-wake);
+        }
         chip.state.timing.woke = 0;
         c.phase = EVE_COPRO_EXECUTING;
         c.stepUnits = plan.units;
@@ -895,8 +988,15 @@ void CmdbAppendWord(EveChip& chip, uint32_t word)
 void TouchChanged(EveChip& chip)
 {
     const CoproState& c = chip.state.copro;
-    if (c.phase == EVE_COPRO_IDLE || c.phase == EVE_COPRO_WAITING_DATA)
-        AnimationFrame(chip); // the firmware polls the hook in its wait loops
+    if (c.phase != EVE_COPRO_IDLE && c.phase != EVE_COPRO_WAITING_DATA)
+        return;
+    AnimationFrame(chip); // the firmware polls the hook in its wait loops
+    // That round of the idle loop runs longer: its later looks come later
+    CoproTimingState& t = chip.state.timing;
+    const uint32_t kind = chip.state.animation.kind;
+    if (chip.firmwareTiming && t.woke && (kind == kAnimationSketch || kind == kAnimationSketchLine) &&
+        chip.sketchHookClocks > t.idleLoopHook)
+        t.idleSince += chip.sketchHookClocks - t.idleLoopHook;
 }
 
 void CoproReset(EveChip& chip)
@@ -948,15 +1048,48 @@ void CoproRun(EveChip& chip, uint64_t clocks)
     Pump(chip, chip.state.copro.step == CoproStep::None ? 0 : clocks);
 }
 
-void NoteParameterWait(EveChip& chip, uint32_t words)
+bool CommandWordPublished(const EveChip& chip)
+{
+    const CoproTimingState& t = chip.state.timing;
+    return t.ahead && ((RegGet(chip, Reg::CmdRead) - t.read) & kRamCmdMask) == kRingWordBytes;
+}
+
+void NoteParameterWait(EveChip& chip, uint32_t words, uint32_t command)
 {
     CoproTimingState& t = chip.state.timing;
     if (!chip.firmwareTiming || t.stall == words)
         return;
+    const uint64_t now = chip.state.totalClocks;
+    const bool first = t.stall == 0 || now == chip.stallClock;
+    const uint64_t after = command != 0 ? FirmwareWaitLoopAfterWork(chip, command, words - 1u) : 0;
+    if (after != 0)
+    {
+        // Its wait loop begins after its work up to the parameter: from its start (after
+        // what the firmware still had to do, and its wake) or from when it saw the last ones
+        if (t.stall == 0)
+        {
+            const int64_t wake = t.woke ? WakeClocks(chip) : 0;
+            chip.waitStart = static_cast<uint64_t>(static_cast<int64_t>(now + t.charged) + wake);
+        }
+        else if (!first)
+        {
+            const uint64_t hook = FirmwareWaitLoopHook(chip, command);
+            const int64_t seen = static_cast<int64_t>(now) +
+                                 FirmwareWakeClocks(static_cast<int64_t>(now - chip.waitLoopSince), hook, hook, hook);
+            chip.waitStart = static_cast<uint64_t>(seen) - chip.waitLoopAfter;
+        }
+        chip.waitLoopSince = chip.waitStart + after;
+    }
+    chip.waitLoopAfter = after;
+    chip.waitCommand = command;
     // More words, not all: a wait time passed in has ended (kept, in case the rest comes at
     // this same clock); one that none passed in is replaced
     if (t.stall == 0)
-        chip.waitBegan = chip.state.totalClocks;
+    {
+        chip.waitBegan = now;
+        if (after == 0)
+            chip.waitLoopSince = now;
+    }
     if (t.stall != 0 && chip.state.totalClocks != chip.stallClock)
         chip.lastStall = t.stall;
     t.stall = static_cast<uint8_t>(words); // 1 + the parameters there
@@ -981,6 +1114,8 @@ void DropTimingHold(EveChip& chip)
     CoproTimingState& t = chip.state.timing;
     t.stall = 0;
     chip.resumeMark = kResumeNone;
+    chip.earlyStartPublish = false;
+    chip.pointerLate = false;
     t.ahead = 0;
     t.woke = 0;
     t.charged = 0;
@@ -1001,6 +1136,14 @@ void CoproSetFirmwareTiming(EveChip& chip, bool on)
         c.stall = 0;
         Publish(chip);
     }
+    if (!on && CommandWordPublished(chip))
+    {
+        // CMD_PLAYVIDEO waits for its options: instant from now on, it starts at its code
+        RegSet(chip, Reg::CmdRead, chip.state.timing.read);
+        chip.state.timing.ahead = 0;
+    }
+    chip.earlyStartPublish = false;
+    chip.pointerLate = false;
     if (!on)
     {
         FifoTimingState& f = chip.state.fifoTiming;
@@ -1014,7 +1157,16 @@ void CoproSetFirmwareTiming(EveChip& chip, bool on)
     chip.state.timing.charged = 0;
     chip.charge = 0;
     chip.chargeAfter = 0;
+    chip.wakeCredit = 0;
     chip.unpublished = false;
+    if (on && c.phase == EVE_COPRO_IDLE && c.step == CoproStep::None)
+    {
+        // Idle for long: its loop is taken where it counts as idle, just past a look
+        CoproTimingState& t = chip.state.timing;
+        t.idleFirstHook = t.idleLoopHook = FirmwarePollClocksAsIs(chip);
+        t.idleSince = chip.state.totalClocks - FirmwareIdleCountedClocks(t.idleFirstHook);
+        t.woke = 1;
+    }
     CoproKick(chip);
 }
 
