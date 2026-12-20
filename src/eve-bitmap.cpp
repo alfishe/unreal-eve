@@ -396,6 +396,14 @@ bool DefaultPipeline(const GraphicsContext& ctx)
 }
 
 // Palette of the line run, decoded once per line (memory does not change during a line).
+// Whether a palette at `source` lies in RAM_G (decoded palettes are kept across lines only then)
+bool PaletteInRamG(uint32_t source, uint8_t format)
+{
+    if (format == kFormatPaletted8)
+        return static_cast<uint64_t>(source) + kPalette32Bytes * (kPaletteEntries - 1) + 1 <= kRamGSize;
+    return static_cast<uint64_t>(source) + kPalette16Bytes * kPaletteEntries <= kRamGSize;
+}
+
 const uint32_t* LinePalette(LineRun& run, uint8_t format)
 {
     EveChip& chip = *run.chip;
@@ -412,7 +420,7 @@ const uint32_t* LinePalette(LineRun& run, uint8_t format)
     {
         // One byte per entry, 4 bytes apart (PALETTE_SOURCE's offset picks the channel
         // byte), in every channel: Rgba{v, v, v, v} as the general path samples it
-        const bool inRamG = static_cast<uint64_t>(source) + kPalette32Bytes * (kPaletteEntries - 1) + 1 <= kRamGSize;
+        const bool inRamG = PaletteInRamG(source, format);
         for (uint32_t i = 0; i < kPaletteEntries; ++i)
         {
             const uint32_t v = inRamG ? chip.regions[RegionRamG].base[source + kPalette32Bytes * i]
@@ -427,7 +435,7 @@ const uint32_t* LinePalette(LineRun& run, uint8_t format)
     }
     // The 16-bit decode tables hold exactly Pack(Direct(v, layout)) for every v
     const uint32_t* table = TableFor(format == kFormatPaletted565 ? kFormatRgb565 : kFormatArgb4);
-    const bool inRamG = static_cast<uint64_t>(source) + kPalette16Bytes * kPaletteEntries <= kRamGSize;
+    const bool inRamG = PaletteInRamG(source, format);
     if (inRamG)
     {
         const uint8_t* p = chip.regions[RegionRamG].base + source;
@@ -873,7 +881,37 @@ bool DrawBitmapFast(LineRun& run, const BitmapHandle& h, uint32_t base, uint32_t
     Profile().scaleAPixels[a] += count;
     const uint64_t decodeStart = ProfileNow();
 #endif
-    WithRowFetch(run, h, row, [&](auto fetch) { DecodeSpan(texels, count, sx, a, width, wrapX, fetch); });
+    const bool magnified = t[4] < kFixedOneTransform && t[4] > -kFixedOneTransform;
+    const bool paletted =
+        h.format == kFormatPaletted4444 || h.format == kFormatPaletted565 || h.format == kFormatPaletted8;
+    if (magnified && run.decodedSlot < kDecodedSpanSlots &&
+        (!paletted || PaletteInRamG(ctx.paletteSource, h.format)))
+    {
+        // Kept from the line before when every input of the decode is equal (DecodedSpan)
+        EveChip& chip = *run.chip;
+        const uint32_t slot = run.decodedSlot++;
+        DecodedSpan& kept = chip.decodedSpans[slot];
+        uint32_t* keptTexels = chip.decodedTexels.get() + static_cast<size_t>(slot) * kMaxLineWidth;
+        const uint32_t paletteSource = paletted ? ctx.paletteSource : 0;
+        if (!(kept.valid && kept.row == row && kept.format == h.format && kept.paletteSource == paletteSource &&
+              kept.sx == sx && kept.a == a && kept.count == count && kept.width == width && kept.wrapX == wrapX &&
+              kept.ramGWrites == chip.ramGWrites))
+        {
+            WithRowFetch(run, h, row, [&](auto fetch) { DecodeSpan(keptTexels, count, sx, a, width, wrapX, fetch); });
+            kept = DecodedSpan{true, wrapX, h.format, paletteSource, count, width, row, sx, a, chip.ramGWrites};
+        }
+#ifdef EVE_PROFILE
+        else
+            Profile().decodeReusedPixels += count;
+#endif
+        // FinishFastSpan multiplies by COLOR_RGB / COLOR_A in place: the kept texels stay as decoded
+        if (ctx.colorRgb != kWhiteRgb || ctx.colorA != kChannelMax)
+            std::memcpy(texels, keptTexels, count * sizeof(uint32_t));
+        else
+            texels = keptTexels;
+    }
+    else
+        WithRowFetch(run, h, row, [&](auto fetch) { DecodeSpan(texels, count, sx, a, width, wrapX, fetch); });
 #ifdef EVE_PROFILE
     const uint64_t finishStart = ProfileNow();
     Profile().decodeNanos += finishStart - decodeStart;

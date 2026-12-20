@@ -618,6 +618,26 @@ struct PaletteCache
 // (EveChip::ramGWrites); no write happens while a line is drawn (CatchUp runs first)
 constexpr uint32_t kPaletteCacheEntries = 16;
 
+// The texels of a fast NEAREST span kept for the next line: a bitmap magnified vertically (|E|
+// below 1.0) samples the same texel row on neighbouring lines. Slot k holds the k-th such span
+// of the last line drawn (most often the same vertex as the k-th of this one); it is reused
+// while every input of its decode is equal - the row, its format, the palette, the first
+// sample, the step, the count, the layout width and the wrap - and RAM_G was not written since
+struct DecodedSpan
+{
+    bool valid;
+    bool wrapX;
+    uint8_t format;
+    uint32_t paletteSource;
+    uint32_t count;
+    int32_t width;
+    const uint8_t* row;
+    int64_t sx;
+    int64_t a;
+    uint64_t ramGWrites;
+};
+constexpr uint32_t kDecodedSpanSlots = 16;
+
 // A screen line kept from its last drawing (eve-dl.cpp DrawVisibleLine): the inputs it was
 // drawn with. While none changed, drawing it again would give the same pixels and cost
 struct LineKept
@@ -737,6 +757,10 @@ struct EveChip
     // write (BusWrite), a memory restore and a reset count
     std::unique_ptr<EveLib::PaletteCache[]> palettes; // kPaletteCacheEntries
     uint32_t paletteNext = 0;
+    // The texels kept of the last line's magnified spans (DecodedSpan): kDecodedSpanSlots
+    // keys and kDecodedSpanSlots x kMaxLineWidth texels
+    std::unique_ptr<EveLib::DecodedSpan[]> decodedSpans;
+    std::unique_ptr<uint32_t[]> decodedTexels;
     uint64_t ramGWrites = 1;
     // The walk recorded for the next lines (eve-render.h LinePlan). dlVersion counts
     // changes of the active list's contents: swaps, restores, resets

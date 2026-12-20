@@ -171,6 +171,7 @@ struct LineRun
     uint8_t* tag;
     uint32_t* texels;      // scratch: a span's decoded texels (kMaxLineWidth)
     uint32_t* bilinear;    // scratch of a BILINEAR span (kBilinearScratch)
+    uint32_t decodedSlot;  // the next DecodedSpan slot of the line's magnified spans
     GraphicsContext ctx;
     GraphicsContext saved[kContextStackDepth];
     uint32_t savedCount;

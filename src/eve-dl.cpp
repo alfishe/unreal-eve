@@ -118,6 +118,7 @@ void PrepareRun(EveChip& chip, LineRun& run, uint32_t logicalLine, bool firstLin
     run.tag = probe ? chip.probeTag.get() : chip.lineTag.get();
     run.texels = chip.lineTexels.get();
     run.bilinear = chip.lineBilinear.get();
+    run.decodedSlot = 0;
     run.savedCount = 0;
     run.recording = nullptr;
     run.tagLive = probe || TagLineAt(chip, logicalLine);
@@ -1064,6 +1065,8 @@ bool InitDrawing(EveChip& chip)
     chip.lineTexels.reset(new (std::nothrow) uint32_t[kMaxLineWidth]());
     chip.lineBilinear.reset(new (std::nothrow) uint32_t[kBilinearScratch]());
     chip.palettes.reset(new (std::nothrow) PaletteCache[kPaletteCacheEntries]());
+    chip.decodedSpans.reset(new (std::nothrow) DecodedSpan[kDecodedSpanSlots]());
+    chip.decodedTexels.reset(new (std::nothrow) uint32_t[static_cast<size_t>(kDecodedSpanSlots) * kMaxLineWidth]());
     chip.linePlan.reset(new (std::nothrow) LinePlan());
     chip.lineKept.reset(new (std::nothrow) LineKept[kMaxLines]());
     chip.ramGPageChanges.reset(new (std::nothrow) uint64_t[kRamGSize >> kPageShift]());
@@ -1072,7 +1075,7 @@ bool InitDrawing(EveChip& chip)
     chip.probeStencil.reset(new (std::nothrow) uint8_t[kMaxLineWidth]());
     chip.probeTag.reset(new (std::nothrow) uint8_t[kMaxLineWidth]());
     chip.lineCosts.reset(new (std::nothrow) EveLineCost[kMaxLines]());
-    return chip.lineColor && chip.lineStencil && chip.lineTag && chip.lineTexels && chip.lineBilinear && chip.palettes && chip.linePlan && chip.lineKept && chip.ramGPageChanges && chip.ramGBlockChanges && chip.probeColor && chip.probeStencil &&
+    return chip.lineColor && chip.lineStencil && chip.lineTag && chip.lineTexels && chip.lineBilinear && chip.palettes && chip.decodedSpans && chip.decodedTexels && chip.linePlan && chip.lineKept && chip.ramGPageChanges && chip.ramGBlockChanges && chip.probeColor && chip.probeStencil &&
            chip.probeTag && chip.lineCosts;
 }
 
