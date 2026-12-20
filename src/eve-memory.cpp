@@ -97,10 +97,14 @@ bool InitRegions(EveChip& chip)
         bytes += layout.size;
         words += DirtyWords(layout.size);
     }
-    chip.memory.reset(new (std::nothrow) uint8_t[bytes]());
-    chip.dirtyBits.reset(new (std::nothrow) uint64_t[words]());
+    // Zeroed with memset, not value-initialized (new T[n]()): a sanitizer build may zero those megabytes byte by byte
+    // with a check on each (ThreadSanitizer: half of a chip's creation), memset is one range
+    chip.memory.reset(new (std::nothrow) uint8_t[bytes]);
+    chip.dirtyBits.reset(new (std::nothrow) uint64_t[words]);
     if (!chip.memory || !chip.dirtyBits)
         return false;
+    std::memset(chip.memory.get(), 0, bytes);
+    std::memset(chip.dirtyBits.get(), 0, words * sizeof(uint64_t));
     uint8_t* base = chip.memory.get();
     uint64_t* dirty = chip.dirtyBits.get();
     for (size_t i = 0; i < RegionCount; ++i)
@@ -173,6 +177,19 @@ uint8_t RomByte(const EveChip& chip, uint32_t address)
     return 0;
 }
 
+void StoreRamG(EveChip& chip, uint32_t address, uint8_t value)
+{
+    Region& region = chip.regions[RegionRamG];
+    if (region.base[address] != value)
+    {
+        ++chip.ramGWrites; // counts changes: kept lines and decoded palettes hold over equal writes
+        chip.ramGPageChanges[address >> kPageShift] = chip.ramGWrites;
+        chip.ramGBlockChanges[address >> kChangeBlockShift] = chip.ramGWrites;
+    }
+    region.base[address] = value;
+    region.MarkDirty(address);
+}
+
 void BusWrite(EveChip& chip, uint32_t address, uint8_t value)
 {
     address &= kAddressMask;
@@ -180,15 +197,7 @@ void BusWrite(EveChip& chip, uint32_t address, uint8_t value)
     {
         if (chip.drawing)
             CatchUp(chip);
-        Region& region = chip.regions[RegionRamG];
-        if (region.base[address] != value)
-        {
-            ++chip.ramGWrites; // counts changes: kept lines and decoded palettes hold over equal writes
-            chip.ramGPageChanges[address >> kPageShift] = chip.ramGWrites;
-            chip.ramGBlockChanges[address >> kChangeBlockShift] = chip.ramGWrites;
-        }
-        region.base[address] = value;
-        region.MarkDirty(address);
+        StoreRamG(chip, address, value);
         return;
     }
     if (address >= kRamDlBase && address < kRamDlBase + kRamDlSize)
@@ -252,6 +261,9 @@ uint8_t BusPeek(const EveChip& chip, uint32_t address)
 
 uint8_t BusRead(EveChip& chip, uint32_t address)
 {
+    // REG_TAG is set by the drawing: with the renderer on, as it left it (the lines drawn so far, no more)
+    if (chip.asyncDrawing && ((address & kAddressMask) & ~3u) == RegisterInfo(chip, Reg::Tag).address)
+        AsyncSyncTag(chip);
     const uint8_t value = BusPeek(chip, address);
     address &= kAddressMask;
     if (address >= kRamRegBase && address < kRamRegBase + kRamRegSize && (address & 3) == 0)

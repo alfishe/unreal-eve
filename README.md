@@ -10,7 +10,7 @@ Status: **v0.1.0**, first public release.
 
 ## What you get
 
-A fully controlled FT812: your emulator owns the clock, the SPI bus, the interrupt pin and the frame buffer. The chip advances only when you advance it, draws line by line in step with the beam, and saves and restores its whole state at any moment. No threads, no wall clock, no hidden timing.
+A fully controlled FT812: your emulator owns the clock, the SPI bus, the interrupt pin and the frame buffer. The chip advances only when you advance it, draws line by line in step with the beam, and saves and restores its whole state at any moment. No wall clock, no hidden timing, and no threads unless you ask for them: drawing can optionally run on a renderer thread and on several line threads, with the very same picture ([docs/usage.md](docs/usage.md#drawing-on-other-threads)).
 
 It is a small C++17 library with a plain C API that builds on Linux, macOS and Windows (GCC, Clang, MSVC, MinGW), and gives the same pixels on every one of them. It is fast: one core draws a 1024 × 768 game about twenty times faster than the real chip ([docs/performance.md](docs/performance.md)). The vendor's own emulator, by comparison, is a Windows-only DLL that runs on its own threads against the wall clock: composing the same game scenes, it at best just keeps pace with the real chip on a fast 32-core workstation and falls behind on heavier scenes or a busy machine, while unreal-eve has two to six times real time to spare on one core ([docs/performance.md](docs/performance.md#against-bridgeteks-emulator)).
 

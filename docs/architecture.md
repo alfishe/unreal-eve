@@ -96,7 +96,7 @@ The control state is versioned and records the chip model; `EveLoadState` refuse
 
 ## 7. What the library does not do
 
-- No threads: everything runs inside the host's calls, on the host's thread.
+- No threads by default: everything runs inside the host's calls, on the host's thread. Only the drawing can be moved off it, on request (`EveSetAsyncDrawing`, `EveSetDrawThreads`); timing, the coprocessor and the registers always stay on the host's thread.
 - Memory: the regions and line buffers are allocated when the chip is created; the drawing caches grow to the size a display list needs in its first frames and then stay.
 - No host knowledge: the library does not know which machine it is in. Clock rates, the ROM, decoders and the frame buffer come from the host.
 - Sound: one output sample per 1/48 000 s of chip time; while nothing plays and the host does not take the output, the engine only moves its time.

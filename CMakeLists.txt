@@ -80,6 +80,7 @@ set(EVE_SOURCES
     src/eve-registers.cpp
     src/eve-timing.cpp
     src/eve-dl.cpp
+    src/eve-async.cpp
     src/eve-aa-table.cpp
     src/eve-raster.cpp
     src/eve-bitmap.cpp
@@ -128,6 +129,9 @@ target_include_directories(eve-emu
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/vendor
             ${CMAKE_CURRENT_SOURCE_DIR}/vendor/config)
 target_compile_features(eve-emu PUBLIC cxx_std_17)
+# The renderer thread of EveSetAsyncDrawing and the line workers of EveSetDrawThreads
+find_package(Threads REQUIRED)
+target_link_libraries(eve-emu PUBLIC Threads::Threads)
 if(NOT EVE_SIMD)
     target_compile_definitions(eve-emu PRIVATE EVE_NO_SIMD=1)
 endif()

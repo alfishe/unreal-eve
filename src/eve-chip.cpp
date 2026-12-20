@@ -74,6 +74,7 @@ void PowerOnReset(EveChip& chip)
     InitClock(chip);
     ClearRegions(chip);
     CoreReset(chip, true);
+    AsyncTakeDrawingState(chip, true); // the metrics block is cleared too
 }
 
 } // namespace EveLib
@@ -128,6 +129,8 @@ EveChip* EveCreate(const EveConfig* config)
         return nullptr;
     }
     chip->table = &GetChipTable(config->model);
+    chip->config = *config;
+    chip->config.structSize = sizeof(EveConfig);
     chip->externalClockHz = config->externalClockHz;
     chip->romImage = config->romImage;
     chip->romSize = config->romImage != nullptr ? static_cast<uint32_t>(config->romImageSize) : 0;
@@ -140,6 +143,7 @@ EveChip* EveCreate(const EveConfig* config)
     }
     chip->costs = {kCostCommand, kCostDisplayListWord, kCostMemoryPerByte, kCostMemcrcPerByte,
                    kCostInflatePerOutputByte, kCostLoadImagePerPixel};
+    chip->hostStats = MakeHostDrawStats();
     chip->decoderState.reset(new (std::nothrow) uint8_t[chip->inflate->stateSize]());
     chip->workBuffer.reset(new (std::nothrow) uint8_t[kWorkBufferSize]());
     chip->inputBuffer.reset(new (std::nothrow) uint8_t[kRamCmdSize]());
@@ -151,7 +155,8 @@ EveChip* EveCreate(const EveConfig* config)
     constexpr size_t kRgbaBytes = 4;
     const size_t imagePixels = kJpegMaxPixels > kPngMaxPixels ? kJpegMaxPixels : kPngMaxPixels;
     chip->imageBuffer.reset(new (std::nothrow) uint8_t[imagePixels * kRgbaBytes]);
-    if (!chip->decoderState || !chip->workBuffer || !chip->inputBuffer || !chip->inflateClocks || !chip->pngClocks || !chip->jpegClocks || !chip->videoClocks || !chip->imageBuffer || !InitRegions(*chip) || !InitDrawing(*chip))
+    if (!chip->decoderState || !chip->workBuffer || !chip->inputBuffer || !chip->inflateClocks || !chip->pngClocks ||
+        !chip->jpegClocks || !chip->videoClocks || !chip->imageBuffer || !InitRegions(*chip) || !InitDrawing(*chip))
     {
         SetLastError("EveCreate: out of memory");
         delete chip;
@@ -185,6 +190,11 @@ void EveSelect(EveChip* chip, int selected)
 uint8_t EveExchange(EveChip* chip, uint8_t mosi)
 {
     return SpiExchange(*chip, mosi);
+}
+
+size_t EveWriteRamGWords(EveChip* chip, uint32_t address, const uint8_t* words, size_t count)
+{
+    return SpiWriteRamGWords(*chip, address, words, count);
 }
 
 } // extern "C"

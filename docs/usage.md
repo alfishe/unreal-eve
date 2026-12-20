@@ -89,6 +89,8 @@ Every FT812 transaction works as on the hardware: host commands (three bytes: co
 
 Whether the host's emulated CPU drives the port bit by bit, byte by byte or through a DMA, it ends in these calls. Bus accesses take no chip time of their own: the host advances the chip ([§4](#4-time)) for the time its CPU spends.
 
+A host that moves large blocks into graphics memory (a DMA copying textures, say) can hand over a run of 32-bit words at once: `EveWriteRamGWords(chip, address, words, count)` stores them exactly as `count` one-word write transactions would, and returns how many it wrote. It stops at the first word outside `RAM_G` (send that one as a transaction), and writes nothing while CS_N is low or the chip is not `ACTIVE`.
+
 ## 4. Time
 
 The chip runs on its system clock: the external (or internal) clock times the `CLKSEL` multiplier, 48 MHz with an 8 MHz crystal and multiplier 6. The host advances it explicitly:
@@ -146,6 +148,15 @@ EveSetOutput(chip, frame, t.hsize /* stride */, t.hsize, t.vsize, 1 /* drawing *
 - **Treat the buffer as read-only.** A line whose inputs did not change since the last frame is not drawn again: the library relies on the buffer still holding it. To draw over the picture, copy it first. A new buffer (or `drawing` switched) makes every line drawn again.
 
 `REG_ROTATE`, `REG_SWIZZLE` and `REG_CSPREAD` are applied when the line is written, so the buffer shows what the panel would.
+
+### Drawing on other threads
+
+By default everything happens inside the host's calls, on the host's thread. Two optional settings move the drawing off it; neither changes a single pixel, line cost, metric or `REG_TAG` value, and neither is part of a snapshot.
+
+- `EveSetDrawThreads(chip, n)` spreads a frame's lines over `n` threads (the calling one included, up to 64). For heavy scenes on a machine with spare cores.
+- `EveSetAsyncDrawing(chip, 1, onFrame, user)` starts a renderer thread. The chip keeps its timing, coprocessor and registers on the host's thread and only queues what it would draw, with a copy of the inputs of that moment; the renderer draws into the frame buffer, at most two frames behind. `onFrame` (may be NULL) is called on the renderer thread when a frame is complete in the buffer. `EveFramesBarrier` waits until every queued frame is drawn; `EveFramesBarrierTo` waits for the frames queued up to an earlier point, so a host can present one frame late instead of waiting every frame. The calls that read the drawing (`EveSaveState`, `EveGetLineCost`, `EveGetFrameMetrics`, `EveProbePixel`, a read of `REG_TAG`) wait for the renderer by themselves. Turn it off before `EveDestroy` if `onFrame` uses the host's objects.
+
+Both can be combined: the renderer then draws with `n` threads. `EveGetHostDrawStats` reports how long the drawing took on the host, per frame and per line: wall time and CPU time, never saved, different from run to run.
 
 ## 6. Interrupts, touch and sound
 
@@ -230,7 +241,7 @@ To save: `EveSaveState` and copy every region. To restore: copy every region bac
 
 **Operations in flight.** The control state includes the coprocessor's position inside the command it is running; `INFLIGHT` holds what a long operation needs (an image file being collected, the inflater's state or input). A snapshot taken anywhere - in the middle of an inflate, an image, a video frame, a display list line - resumes exactly.
 
-The frame buffer is the host's and is not part of the state; after a restore the next frame is drawn completely.
+The frame buffer is the host's and is not part of the state; after a restore the next frame is drawn completely. A host that keeps one frame buffer per snapshot gives the restored one with `EveSetOutputAfterLoad` instead of `EveSetOutput`: the lines the loaded frame still owes then go into that buffer, not into the one it replaces.
 
 **Where a snapshot loads.** The control state is the library's own structure, saved as it lies in memory. It loads into the same library version built for the same kind of platform (byte order, 32 or 64 bit, compiler ABI); a block from another version or model is refused. Keep snapshots together with the build that made them.
 
@@ -249,6 +260,7 @@ These calls never change the chip:
 | `EveFrameLinesPassed(chip)` | how far the scan is into the current frame |
 | `EveSetLineBudgetMargin(chip, percent)` | the warning threshold, a percentage below the budget (host setting, not chip state) |
 | `EveProbePixel(chip, x, y, &source)` | which display list command last wrote a pixel, the primitive, bitmap handle and cell, the sampled address, tag and stencil |
+| `EveGetHostDrawStats(chip, &last, &summary, lineNs, max)` | the host's own drawing time (not chip state): the last frame and its worst line, and since `EveResetHostDrawStats` the frame count, total and dearest frame |
 
 A line's budget is the clocks the chip has for it (`REG_HCYCLE` × `REG_PCLK`); a display list that needs more than that would tear or drop lines on the hardware, so a debugger can flag it before it is run on a board.
 
@@ -257,7 +269,7 @@ A line's budget is the clocks the chip has for it (`REG_HCYCLE` × `REG_PCLK`); 
 | Path | What |
 |---|---|
 | `include/eve/` | the public API: `eve.h`, `decoders.h`, `version.h` |
-| `src/` | the library: one source per part (`eve-spi`, `eve-registers`, `eve-timing`, `eve-dl`, `eve-raster`, `eve-bitmap`, `eve-pixel`, `eve-output`, `eve-copro*`, `eve-touch`, `eve-pins`, `eve-audio`, `eve-state`, `eve-debug`, `eve-decoders`); `eve-tunables.h` holds every choice the documents leave open |
+| `src/` | the library: one source per part (`eve-spi`, `eve-registers`, `eve-timing`, `eve-dl`, `eve-async`, `eve-raster`, `eve-bitmap`, `eve-pixel`, `eve-output`, `eve-copro*`, `eve-touch`, `eve-pins`, `eve-audio`, `eve-state`, `eve-debug`, `eve-decoders`); `eve-tunables.h` holds every choice the documents leave open |
 | `vendor/` | the built-in decoders (miniz `tinfl`, `stb_image`) |
 | `rom/` | the FT81x ROM image (Bridgetek's, see its README) |
 | `cmake/` | the symbol check, the package files and the package test |

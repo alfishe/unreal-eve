@@ -42,12 +42,22 @@ void FrameEvent(EveChip& chip)
     TouchFrame(chip);
     AnimationFrame(chip); // the firmware polls REG_FRAMES while it waits
     ++scan.completedFrames;
-    FoldFrameMetrics(chip);
+    if (chip.asyncDrawing)
+        AsyncFrameEnd(chip); // the renderer folds the metrics of the lines it drew
+    else
+        FoldFrameMetrics(chip);
 }
+
+// With the renderer on, the lines due go to it every so many lines (CatchUpAhead), not only before a change and at
+// the frame event: a frames barrier waits for less. A catch-up draws only lines whose time has come, so the picture
+// is the same wherever it comes
+constexpr uint32_t kAsyncCatchUpLines = 16;
 
 void EndOfLine(EveChip& chip)
 {
     ScanState& scan = chip.state.scan;
+    if (chip.asyncDrawing && scan.line % kAsyncCatchUpLines == kAsyncCatchUpLines - 1)
+        CatchUpAhead(chip);
     if (scan.dlswapPending == 1)
         ApplySwap(chip);
     if (scan.line == FrameEventLine(chip))

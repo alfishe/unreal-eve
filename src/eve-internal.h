@@ -652,6 +652,30 @@ struct LinePlanDelete
     void operator()(LinePlan* plan) const;
 };
 
+struct AsyncDrawing; // eve-async.cpp
+struct AsyncDrawingDelete
+{
+    void operator()(AsyncDrawing* async) const;
+};
+
+// What drawing the lines cost the host (EveGetHostDrawStats): wall time per visible line of the frame being drawn,
+// published at its end. Not chip state (never saved, compared or restored); shared by a chip and its renderer's
+// shadow, so the owner reads what the renderer measured
+struct HostDrawStats; // eve-dl.cpp
+struct HostDrawStatsDelete
+{
+    void operator()(HostDrawStats* stats) const;
+};
+
+// Worker threads that draw lines of one frame side by side (EveSetDrawThreads, eve-dl.cpp DrawLinesParallel)
+struct LineWorkers; // eve-dl.cpp
+struct LineWorkersDelete
+{
+    void operator()(LineWorkers* workers) const;
+};
+// Fewer lines due than this: drawn on the calling thread (waking the workers costs more)
+constexpr uint32_t kParallelMinLines = 8;
+
 } // namespace EveLib
 
 // --- The chip context (one allocation in EveCreate) -------------------------------------
@@ -780,7 +804,13 @@ struct EveChip
     bool lineKeepEnabled = true;           // false: every line is drawn (the reference path)
     uint64_t drawRegChanges = 0;
     uint64_t outputVersion = 1;
-    bool lineFromPlan = false;             // the line just drawn came from the recorded walk
+    // Lines drawn by worker threads (EveSetDrawThreads): lines that replay one recorded walk whose start and end
+    // handles are equal depend on nothing another of them writes. Not chip state: a host setting
+    bool lineRepeatEnabled = true;  // lines with the same texel rows as the last one copied (eve-render.h LineRepeat)
+    uint32_t drawThreads = 0;                       // threads drawing lines, the calling one included (0, 1: off)
+    uint32_t parallelMinLines = EveLib::kParallelMinLines;
+    uint64_t parallelLines = 0;                     // lines that went to a parallel batch (tests)
+    std::unique_ptr<EveLib::LineWorkers, EveLib::LineWorkersDelete> lineWorkers;
     std::unique_ptr<uint8_t[]> probeColor;   // the same for EveProbePixel
     std::unique_ptr<uint8_t[]> probeStencil;
     std::unique_ptr<uint8_t[]> probeTag;
@@ -797,6 +827,17 @@ struct EveChip
     uint32_t widthCapacity;
     uint32_t heightCapacity;
     int drawing;
+
+    // Drawing on the renderer thread (eve-async.cpp, EveSetAsyncDrawing): the chip queues what it would draw,
+    // a shadow chip draws it. Declared last: the renderer stops before anything else goes
+    EveConfig config;                      // as created: the shadow is made from it
+    bool asyncDrawing = false;
+    // REG_TAG of the last frames barrier is still the renderer's (EveFramesBarrier): stored at the first read
+    bool tagPending = false;
+    // Lines went to the renderer ahead since the last catch-up (CatchUpAhead)
+    bool drawnAhead = false;
+    std::unique_ptr<EveLib::AsyncDrawing, EveLib::AsyncDrawingDelete> async;
+    std::shared_ptr<EveLib::HostDrawStats> hostStats; // EveGetHostDrawStats (EveCreate; the shadow shares it)
 };
 
 namespace EveLib
@@ -804,11 +845,14 @@ namespace EveLib
 
 // --- Register access (eve-registers.cpp) ----------------------------------------------------
 
-const RegInfo& RegisterInfo(const EveChip& chip, Reg reg);
+inline const RegInfo& RegisterInfo(const EveChip& chip, Reg reg)
+{
+    return chip.table->registers[static_cast<size_t>(reg)];
+}
 // The register at an absolute address, or nullptr for a reserved address.
 const RegInfo* FindRegister(const EveChip& chip, uint32_t address);
-// Stored value of a register (no read hook).
-uint32_t RegGet(const EveChip& chip, Reg reg);
+// Stored value of a register (no read hook): inline below (the timing reads it on every event)
+inline uint32_t RegGet(const EveChip& chip, Reg reg);
 // Store a register value as the chip itself does (no side effect).
 void RegSet(EveChip& chip, Reg reg, uint32_t value);
 void ResetRegisters(EveChip& chip);
@@ -834,6 +878,8 @@ const uint8_t* RamG(const EveChip& chip);
 uint8_t* PendingDl(EveChip& chip);
 const uint8_t* ActiveDl(const EveChip& chip);
 Region& PendingDlRegion(EveChip& chip);
+// A RAM_G byte (address < kRamGSize) as a host write stores it, the lines due drawn before (CatchUp) by the caller
+void StoreRamG(EveChip& chip, uint32_t address, uint8_t value);
 Region& ActiveDlRegion(EveChip& chip);
 uint8_t RomByte(const EveChip& chip, uint32_t address);
 
@@ -850,6 +896,16 @@ inline void StoreLe32(uint8_t* p, uint32_t v)
     p[3] = static_cast<uint8_t>(v >> 24);
 }
 
+inline uint32_t RegGet(const EveChip& chip, Reg reg)
+{
+    // The chip works with the register's own bits; the storage may hold more.
+    const RegInfo& info = RegisterInfo(chip, reg);
+    const uint8_t* bytes = info.address >= kSpecialBase
+                               ? chip.regions[RegionSpecial].base + (info.address - kSpecialBase)
+                               : chip.regions[RegionReg].base + (info.address - kRamRegBase);
+    return LoadLe32(bytes) & info.mask;
+}
+
 // --- Chip (eve-chip.cpp) -------------------------------------------------------------------
 
 void PowerOnReset(EveChip& chip);
@@ -862,6 +918,8 @@ void SetLastError(const char* text);
 
 void SpiSelect(EveChip& chip, bool selected);
 uint8_t SpiExchange(EveChip& chip, uint8_t mosi);
+// EveWriteRamGWords (eve.h)
+size_t SpiWriteRamGWords(EveChip& chip, uint32_t address, const uint8_t* words, size_t count);
 
 // --- Timing (eve-timing.cpp) -----------------------------------------------------------------
 
@@ -936,6 +994,10 @@ void GetCoproView(const EveChip& chip, EveCoproView& out);
 void DrawingReset(EveChip& chip);             // handles and derived drawing state
 uint32_t FrameLinesDue(const EveChip& chip);  // visible lines of the frame in flight passed so far
 void CatchUp(EveChip& chip);                  // draw every line sampled up to now
+// With the renderer on: the lines due to it ahead of the next catch-up, up to (not with) REG_TAG's line
+void CatchUpAhead(EveChip& chip);
+// The lines of the frame in flight up to `due`: drawn (draw), or passed without drawing (CatchUp's work)
+void DrawLinesTo(EveChip& chip, uint32_t due, bool draw);
 void FrameStart(EveChip& chip);               // new frame: nothing drawn yet
 void DisplayListSwapped(EveChip& chip, bool changed); // a new active list (changed: other words)
 const uint8_t* DrawSnapshotLine(EveChip& chip, uint32_t line, uint32_t& width); // RGBA, probe buffers
@@ -950,6 +1012,45 @@ void LoadRomFontHandle(EveChip& chip, uint32_t handle, uint32_t font);
 void SetHandleFromMetrics(BitmapHandle& h, uint32_t format, uint32_t stride, uint32_t width, uint32_t height,
                           uint32_t source);
 bool InitDrawing(EveChip& chip);               // allocate the derived drawing buffers
+
+// --- Drawing on the renderer thread (eve-async.cpp) -------------------------------------------------
+
+// Queued instead of drawn while chip.asyncDrawing: lines up to `due` (`ahead`: CatchUpAhead's, not a catch-up of
+// the drawing on this thread), a frame start / end, a swap
+void AsyncLines(EveChip& chip, uint32_t due, bool draw, bool ahead = false);
+// A catch-up that found nothing new to queue after lines drawn ahead: REG_TAG of the renderer counts from here
+void AsyncCatchUpPoint(EveChip& chip);
+void AsyncFrameStart(EveChip& chip);
+void AsyncFrameEnd(EveChip& chip);
+void AsyncSwapped(EveChip& chip, bool changed);
+// The drawing state is stale (DrawingInvalidate): the next operation carries all of RAM_G and the list
+void AsyncInvalidate(EveChip& chip);
+// The chip's handles and context (and the metrics) are the truth again (reset, state load): the shadow takes them
+void AsyncTakeDrawingState(EveChip& chip, bool metrics);
+// Wait until the renderer drew everything queued (no-op off, or on the renderer thread)
+void AsyncWait(const EveChip& chip);
+// The chip whose drawing state (handles, line costs, metrics, kept lines) is current: the shadow after a wait
+const EveChip& DrawingChip(const EveChip& chip);
+// The renderer has not yet taken this thread's handles and context (metrics: its metrics block), handed on by
+// AsyncTakeDrawingState with the next operation: until then this thread's copy is the drawing's state
+bool AsyncDrawingStatePending(const EveChip& chip, bool metrics);
+// REG_TAG as the drawing left it, into the chip's register (a host read)
+void AsyncSyncTag(EveChip& chip);
+// EveFramesBarrier
+std::shared_ptr<HostDrawStats> MakeHostDrawStats();
+void AsyncFramesBarrier(EveChip& chip);
+// EveFramesBarrierTo
+void AsyncFramesBarrierTo(EveChip& chip, uint64_t frameEnds);
+// The REG_TAG of the last frames barrier into the chip's register, once the renderer has it: before anything reads
+// the register. Logically part of that read (the barrier's store, deferred), so a const chip takes it too
+void AsyncStorePendingTag(const EveChip& chip);
+inline void AsyncResolveTag(const EveChip& chip)
+{
+    if (chip.tagPending) // rare: only after a frames barrier
+        AsyncStorePendingTag(chip);
+}
+// The registers are the truth again (reset, state load, memory restored): a pending REG_TAG is dropped
+void AsyncDropPendingTag(EveChip& chip);
 
 // --- State (eve-state.cpp) ---------------------------------------------------------------------
 

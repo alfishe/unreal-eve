@@ -50,7 +50,7 @@ The FT812 runs its display list again for every line, and so does the library ([
 1. **Lines that did not change are not drawn.** A line remembers what it was drawn from: the display list steps that reached it, the `RAM_G` pages they read, the registers that affect drawing. When none of them changed, the line stays as it is in the frame buffer. In a game most of the screen is static from one frame to the next.
 2. **The display list is interpreted once per frame**, not once per line: the first walk is recorded as drawing steps with their graphics context, and later lines replay the steps that reach them. Points, lines and rectangles only reach the lines near them.
 3. **Fast paths** for the common cases - bitmaps under axis-aligned and rotated transforms, every format through decode tables, `REPEAT`, palettes, filled spans of shapes (points, lines and rounded corners blended as runs, a point's fully covered core filled at once), bitmaps under `BORDER` cut to the texture before decoding, bitmaps magnified vertically reusing the texels decoded on the line before, the default blend and the usual masking blends, the output conversion - each bit-exact with the general path.
-4. **SIMD kernels** (NEON, SSE2) for blending, modulation and the output conversion (runs of opaque or transparent texels skip the blend arithmetic), with a plain C++ twin that gives the same bytes.
+4. **SIMD kernels** (NEON, SSE2) for blending (bilinear and source-alpha four pixels at a time on SSE2), modulation and the output conversion (runs of opaque or transparent texels skip the blend arithmetic), with a plain C++ twin that gives the same bytes.
 
 What stays costly is what the chip itself finds costly: full-screen blending in several passes, bilinear filtering of large bitmaps, and pictures that change on every line of every frame.
 
@@ -58,4 +58,5 @@ What stays costly is what the chip itself finds costly: full-screen blending in 
 
 - `EveSetOutput(..., drawing = 0)` keeps all timing and draws nothing: a host that is not showing the chip's picture at the moment (another video mode, fast-forward, a headless test) pays almost only for the coprocessor and the timing.
 - Let the chip run in large steps. `EveAdvance` is cheap to call often, but a host that advances clock by clock spends its time in the calls; advance to the CPU's present before each bus access and to `EveClocksToNextEvent` while waiting ([usage.md §4](usage.md#4-time)).
+- Move the drawing off the emulation thread when cores are free: `EveSetAsyncDrawing` draws on a renderer thread while the host goes on, `EveSetDrawThreads` splits a frame's lines between threads. The figures above are for one thread; the picture is the same either way ([usage.md](usage.md#drawing-on-other-threads)).
 - Do not touch the frame buffer: a host that clears or draws into it forces nothing to be redrawn but sees a mixed picture, and a new buffer each frame defeats the kept lines.

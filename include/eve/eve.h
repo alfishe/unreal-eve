@@ -57,6 +57,11 @@ const char* EveLastError(void);
 
 void EveSelect(EveChip* chip, int selected); /* CS_N low (1) / high (0) */
 uint8_t EveExchange(EveChip* chip, uint8_t mosi);
+/* `count` 32-bit words (little-endian bytes) at address, address + 4, ... (22-bit addresses) as
+   that many write transactions of one word each would store them, while the words lie in RAM_G:
+   the number written; it stops at the first word that does not (the caller sends that one as a
+   transaction). 0 while CS_N is low or the chip is not ACTIVE. */
+size_t EveWriteRamGWords(EveChip* chip, uint32_t address, const uint8_t* words, size_t count);
 
 /* --- Time -------------------------------------------------------------------------- */
 
@@ -138,7 +143,43 @@ void EveGetTiming(const EveChip* chip, EveTiming* out);
    nothing. A mode larger than the capacity is clipped. */
 void EveSetOutput(EveChip* chip, uint32_t* framebuffer, uint32_t stridePixels,
                   uint32_t widthCapacity, uint32_t heightCapacity, int drawing);
+/* As EveSetOutput, but the lines the chip owes are not caught up first: the next catch-up draws (or passes)
+   them with this output. For a host that has just loaded a state (EveLoadState, EveMemoryRestored): the lines
+   owed are the loaded frame's, which belong to the output of that state, not to the one it replaces. */
+void EveSetOutputAfterLoad(EveChip* chip, uint32_t* framebuffer, uint32_t stridePixels,
+                           uint32_t widthCapacity, uint32_t heightCapacity, int drawing);
 uint64_t EveCompletedFrames(const EveChip* chip); /* frames fully scanned out */
+
+/* Drawing on a thread of its own. On: the chip keeps all its timing, coprocessor and registers on the
+   caller's thread and queues what it would draw, with a copy of the inputs of that moment; a renderer thread
+   draws it into the frame buffer. The picture, the line costs, the metrics and REG_TAG are those of the
+   drawing on the caller's thread, whatever the renderer's pace (the producer runs at most two frames ahead).
+   onFrame (may be NULL) is called on the renderer thread at each frame end, after the frame's last line is
+   drawn and its metrics folded; the frame buffer holds that frame until it returns. `frame`: the frame's
+   EveCompletedFrames count (what the chip's own call returns right after that frame). `drawn` = 0: the frame
+   was passed without drawing (EveSetOutput drawing = 0). The calls that read the drawing's state
+   (EveSaveState, EveGetLineCost, EveGetFrameMetrics, EveProbePixel, a host read of REG_TAG) wait for the
+   renderer; EveSetOutput with another buffer or size waits too, so the old buffer is free when it returns.
+   They may be called from onFrame without a wait. Off: waits, the drawing's state comes back to the chip.
+   0 = done; 1 (EveLastError) if the renderer could not start. Turn it off before EveDestroy when onFrame
+   uses the host's objects. */
+typedef void (*EveFrameCallback)(void* user, uint64_t frame, int drawn);
+int EveSetAsyncDrawing(EveChip* chip, int on, EveFrameCallback onFrame, void* user);
+int EveAsyncDrawing(const EveChip* chip);
+/* Wait until the renderer has drawn everything queued (no-op when off) */
+void EveDrawingBarrier(EveChip* chip);
+/* Wait until the renderer has finished every frame queued (onFrame called for each; no-op when
+   off): the lines of the next frame may still be drawing. REG_TAG reads as after
+   EveDrawingBarrier: the renderer keeps the tag of this point, the chip takes it when its
+   register is read (a host read, EvePeek, EveGetRegion of "REG") */
+void EveFramesBarrier(EveChip* chip);
+/* EveFramesBarrier up to a point: wait until the renderer has finished the first `frameEnds` frames queued since
+   asynchronous drawing started (EveQueuedFrameEnds at some earlier moment), not the ones queued after. A host that
+   runs a frame of its own between the call and its barrier lets the renderer draw that much behind (the frame it
+   presents is one host frame late) instead of waiting for it every frame. REG_TAG as after EveFramesBarrier. */
+void EveFramesBarrierTo(EveChip* chip, uint64_t frameEnds);
+/* Frame ends queued for the renderer since asynchronous drawing started (0 when off) */
+uint64_t EveQueuedFrameEnds(const EveChip* chip);
 
 /* Sound: the mix of the sound effect (REG_SOUND, REG_PLAY, REG_VOL_SOUND) and the sample
    playback (REG_PLAYBACK_*, REG_VOL_PB) as signed 16-bit mono samples at
@@ -247,6 +288,40 @@ void EveGetLineCost(const EveChip* chip, uint32_t line, EveLineCost* out);
 /* The metrics of the last completed frame; lineClocks (may be NULL) receives the cost of up to
  * maxLines lines, saturated at 65535. Returns the number of line costs written. */
 size_t EveGetFrameMetrics(const EveChip* chip, EveFrameMetrics* out, uint16_t* lineClocks, size_t maxLines);
+
+/* What drawing cost the host (wall time on the thread that draws: the renderer, or the caller's), not chip state:
+ * never saved or restored, differs run to run. `last`: the last completed frame (valid = 1 when it was drawn), its
+ * total, its worst line; `summary` (may be NULL): frames, sumNs, maxFrameNs, maxFrame since EveResetHostDrawStats.
+ * lineNs (may be NULL) receives up to maxLines line times of `last`. Returns the number of line times written. */
+typedef struct EveHostDrawStats
+{
+    uint64_t frame;       /* REG_FRAMES of `last` */
+    uint32_t valid;
+    uint32_t lines;       /* summary: the dearest frame's */
+    uint64_t totalNs;     /* the lines of the frame */
+    uint32_t worstLine;
+    uint64_t worstLineNs;
+    uint64_t frames;      /* summary: drawn frames counted */
+    uint64_t sumNs;       /* summary: their totals */
+    uint64_t maxFrameNs;  /* summary: the dearest frame */
+    uint64_t maxFrame;    /* summary: its REG_FRAMES */
+    uint64_t cpuNs;       /* the drawing thread's CPU time since the previous frame end (summary: all frames); the
+                             renderer's (EveSetAsyncDrawing): drawing only; the emulation thread's: all it ran.
+                             Line workers (EveSetDrawThreads) not counted. Wall time on Windows */
+    uint64_t maxCpuNs;    /* summary: the frame that took the most CPU */
+    uint64_t maxCpuFrame;
+} EveHostDrawStats;
+size_t EveGetHostDrawStats(const EveChip* chip, EveHostDrawStats* last, EveHostDrawStats* summary, uint32_t* lineNs,
+                           size_t maxLines);
+/* The line times of the summary's dearest frame (summary.lines of them; summary.worstLine / worstLineNs: its worst) */
+size_t EveGetHostDrawMaxLines(const EveChip* chip, uint32_t* lineNs, size_t maxLines);
+void EveResetHostDrawStats(EveChip* chip);
+
+/* Lines drawn by `threads` threads, the drawing thread included (0, 1: that thread alone; at most 64). Lines that
+ * replay the display list's recorded walk are spread over the others; the picture, REG_TAG, the line costs and the
+ * metrics are the same as on one thread. With the renderer on (EveSetAsyncDrawing) the renderer's lines. A host
+ * setting, not chip state (never saved). Returns the count in effect. */
+uint32_t EveSetDrawThreads(EveChip* chip, uint32_t threads);
 /* The frame in flight: visible lines the scan has passed so far, as of the last catch-up
  * (EveSetOutput catches up). Lines 0..n-1 of EveGetLineCost belong to this frame: valid
  * when drawn and measured, not valid when passed without drawing; lines from n on still

@@ -1,7 +1,10 @@
-# unreal-eve - the package file find_package(eve) reads: the imported target eve::emu,
-# with the public compile definitions EVE_HAS_BUILTIN_INFLATE / _PNG / _JPEG of the
+# unreal-eve - the package file find_package(eve) reads: the imported target eve::emu
+# (linked with the platform's threads), with the public compile definitions EVE_HAS_BUILTIN_INFLATE / _PNG / _JPEG of the
 # installed build.
 @PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(Threads) # eve::emu links Threads::Threads
 
 include("${CMAKE_CURRENT_LIST_DIR}/eve-targets.cmake")
 
