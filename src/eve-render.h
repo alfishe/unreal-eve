@@ -308,6 +308,9 @@ inline uint8_t Multiply(uint32_t a, uint32_t b)
 // Alpha 0...255 of an antialiased point / line / rectangle pixel: radius and distance to
 // the shape's core in 1/16 pixel (the measured table of eve-aa-table.cpp).
 uint32_t AntialiasAlpha(uint32_t radius, uint32_t distance);
+// The squared distances below which AntialiasAlpha(radius, floor(sqrt(v))) is full (255); 0
+// for the thin radii, whose table is looked up.
+uint64_t FullCoverageBelow(uint32_t radius);
 constexpr uint32_t kAntialiasReach = 14; // the alpha is 0 beyond distance = radius + 14
 template <LineMode Mode>
 void Shade(LineRun& run, int32_t x, uint32_t r, uint32_t g, uint32_t b, uint32_t a);

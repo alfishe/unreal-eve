@@ -284,6 +284,8 @@ struct FirmwareMulDiv
 FirmwareMulDiv FirmwareMulDivRun(int32_t a, int32_t b, int32_t c);
 // Its division alone, the clocks beyond their base.
 uint64_t FirmwareDivisionClocks(uint64_t dividend, uint32_t divisor);
+// The same for the firmware's signed division (a 32-bit dividend).
+uint64_t FirmwareSignedDivisionClocks(int32_t dividend, uint32_t divisor);
 // CMD_GRADIENT as the firmware works it out: the transform terms and the clocks of it.
 struct FirmwareGradient
 {

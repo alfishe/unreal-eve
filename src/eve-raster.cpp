@@ -76,6 +76,57 @@ void ShadeCoveredSpan(LineRun& run, int32_t first, int32_t last, uint32_t covera
     }
 }
 
+// Pixels [first, last) each at its own coverage (coverage(x)): when drawing, the covered
+// ones as runs of texels through the pipeline (BlendSpan), each with its own alpha; a pixel
+// of no coverage is left alone, as ShadeCovered leaves it. Pixel by pixel for a probe (and
+// with rasterSpanFill off).
+// Pixels [fullFirst, fullLast), if any, are known to be fully covered: their coverage is not
+// asked for.
+template <LineMode Mode, typename CoverageAt>
+void ShadeCoveredRow(LineRun& run, int32_t first, int32_t last, CoverageAt coverage, int32_t fullFirst = 0,
+                     int32_t fullLast = 0)
+{
+    if (Mode == LineMode::Draw && run.chip->rasterSpanFill)
+    {
+        const GraphicsContext& ctx = run.ctx;
+        const uint32_t rgb = (((ctx.colorRgb >> kRedShift) & kChannelMax) << 24) |
+                             (((ctx.colorRgb >> kGreenShift) & kChannelMax) << 16) | ((ctx.colorRgb & kChannelMax) << 8);
+        fullFirst = std::max(fullFirst, first);
+        fullLast = std::min(fullLast, last);
+        int32_t start = first;
+        uint32_t count = 0;
+        for (int32_t x = first; x < last; ++x)
+        {
+            if (x == fullFirst && fullFirst < fullLast)
+            {
+                const uint32_t texel = rgb | Multiply(ctx.colorA, kChannelMax);
+                const uint32_t n = static_cast<uint32_t>(fullLast - fullFirst);
+                std::fill_n(run.texels + count, n, texel);
+                count += n;
+                x = fullLast - 1;
+                continue;
+            }
+            const uint32_t c = coverage(x);
+            if (c == 0)
+            {
+                if (count != 0)
+                    BlendSpan(run, start, run.texels, count);
+                count = 0;
+                start = x + 1;
+                continue;
+            }
+            run.texels[count++] = rgb | Multiply(ctx.colorA, c);
+        }
+        if (count != 0)
+            BlendSpan(run, start, run.texels, count);
+    }
+    else
+    {
+        for (int32_t x = first; x < last; ++x)
+            ShadeCovered<Mode>(run, x, coverage(x));
+    }
+}
+
 void CountFill(LineRun& run, int32_t first, int32_t last)
 {
     if (last > first)
@@ -197,11 +248,27 @@ void DrawPoint(LineRun& run, const Vertex& v)
         return;
     CountFill(run, first, last);
     const int64_t iy = static_cast<int64_t>(y) - v.y;
-    for (int32_t x = first; x < last; ++x)
+    // The full core of this row: |ix| <= k with ix^2 + iy^2 < FullCoverageBelow
+    const uint64_t full = FullCoverageBelow(run.ctx.pointSize);
+    const uint64_t rowSquared = static_cast<uint64_t>(iy * iy);
+    int32_t fullFirst = 0, fullLast = 0;
+    if (full > rowSquared)
     {
-        const int64_t ix = static_cast<int64_t>(PixelCenter(x)) - v.x;
-        ShadeCovered<Mode>(run, x, Coverage(run.ctx.pointSize, IntSqrt(static_cast<uint64_t>(ix * ix + iy * iy))));
+        const int64_t k = IntSqrt(full - rowSquared - 1);
+        // PixelCenter(x) = x * kSubpixel + kPixelCenter within v.x -+ k
+        const int64_t from = v.x - k - static_cast<int64_t>(kPixelCenter), to = v.x + k - static_cast<int64_t>(kPixelCenter);
+        const int64_t sub = static_cast<int64_t>(kSubpixel);
+        fullFirst = static_cast<int32_t>(from >= 0 ? (from + sub - 1) / sub : -((-from) / sub));
+        fullLast = static_cast<int32_t>((to >= 0 ? to / sub : -((-to + sub - 1) / sub)) + 1);
     }
+    ShadeCoveredRow<Mode>(
+        run, first, last,
+        [&](int32_t x) {
+            const int64_t ix = static_cast<int64_t>(PixelCenter(x)) - v.x;
+            const uint64_t squared = static_cast<uint64_t>(ix * ix) + rowSquared;
+            return squared < full ? kChannelMax : Coverage(run.ctx.pointSize, IntSqrt(squared));
+        },
+        fullFirst, fullLast);
 }
 
 template <LineMode Mode>
@@ -217,9 +284,9 @@ void DrawLine(LineRun& run, const Vertex& a, const Vertex& b)
         return;
     CountFill(run, first, last);
     const int64_t iy = static_cast<int64_t>(y);
-    for (int32_t x = first; x < last; ++x)
-        ShadeCovered<Mode>(run, x, Coverage(run.ctx.lineWidth, SegmentDistance(static_cast<int64_t>(PixelCenter(x)), iy,
-                                                                              a.x, a.y, b.x, b.y)));
+    ShadeCoveredRow<Mode>(run, first, last, [&](int32_t x) {
+        return Coverage(run.ctx.lineWidth, SegmentDistance(static_cast<int64_t>(PixelCenter(x)), iy, a.x, a.y, b.x, b.y));
+    });
 }
 
 template <LineMode Mode>
@@ -248,12 +315,11 @@ void DrawRect(LineRun& run, const Vertex& a, const Vertex& b)
     inner = inner < first ? first : (inner > last ? last : inner);
     innerEnd = innerEnd < inner ? inner : (innerEnd > last ? last : innerEnd);
     const auto edge = [&](int32_t from, int32_t to) {
-        for (int32_t x = from; x < to; ++x)
-        {
+        ShadeCoveredRow<Mode>(run, from, to, [&](int32_t x) {
             const double px = PixelCenter(x);
             const int64_t ix = static_cast<int64_t>(px < x0 ? x0 - px : (px > x1 ? px - x1 : 0));
-            ShadeCovered<Mode>(run, x, Coverage(run.ctx.lineWidth, IntSqrt(static_cast<uint64_t>(ix * ix + iy * iy))));
-        }
+            return Coverage(run.ctx.lineWidth, IntSqrt(static_cast<uint64_t>(ix * ix + iy * iy)));
+        });
     };
     if (!run.chip->rasterSpanFill)
     {

@@ -300,7 +300,7 @@ enum : uint8_t
     kAtDone,       // the third tap taken
 };
 
-constexpr uint64_t kBeginToPoll = 380;          // the list built and shown
+constexpr uint64_t kBeginToPoll = 426;          // the list built and shown
 constexpr uint64_t kSwapRound = 6;
 constexpr uint64_t kSwapToRound = 185;          // + the targets' muldivs
 constexpr uint64_t kWaitClockRead = 2;
@@ -382,7 +382,7 @@ void RunReads(EveChip& chip, uint64_t until)
         case kAtWaitClock:
         {
             const uint32_t clock = static_cast<uint32_t>(k.next);
-            k.divide = static_cast<uint32_t>(FirmwareDivisionClocks(clock, kPulseClocks));
+            k.divide = static_cast<uint32_t>(FirmwareSignedDivisionClocks(static_cast<int32_t>(clock), kPulseClocks));
             PulseAt(chip, clock);
             k.at = kAtWaitRaw;
             k.next = k.round + kWaitRawRead + k.divide;

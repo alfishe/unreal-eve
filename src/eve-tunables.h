@@ -203,6 +203,11 @@ constexpr bool kTouchInterruptOnPress = true;
 // set while not pressed); REG_TOUCH_DIRECT_Z1Z2 stays 0 (how REG_TOUCH_RZ comes from Z1 and
 // Z2 is not documented).
 constexpr bool kTouchDirectXyFromPixel = true;
+// Datasheet: in STANDBY and SLEEP (not PWRDOWN) a touch of the resistive panel holds INT_N
+// low, whatever the interrupt registers say; the engine takes no readings then (its clock is
+// gated) and sets no flags, so a press that began asleep raises no INT_TOUCH (not yet checked
+// on a real chip).
+constexpr bool kTouchWakesHostAsleep = true;
 
 // --- Pins ------------------------------------------------------------------------------
 

@@ -148,6 +148,9 @@ void RaiseInterrupt(EveChip& chip, uint32_t bits)
 
 bool IntAsserted(const EveChip& chip)
 {
+    const PowerMode mode = chip.state.power.mode;
+    if (kTouchWakesHostAsleep && (mode == PowerMode::Standby || mode == PowerMode::Sleep) && chip.state.touch.touched)
+        return true;
     return (RegGet(chip, Reg::IntEn) & 1) != 0 &&
            (RegGet(chip, Reg::IntFlags) & RegGet(chip, Reg::IntMask)) != 0;
 }

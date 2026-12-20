@@ -64,7 +64,7 @@ The FT81x ROM holds the built-in fonts (16 to 34) and a few tables the coprocess
 ## Scope
 
 - **FT812 only.** The rest of the EVE family (FT80x, FT810 / 811 / 813, BT81x) is not emulated or tested.
-- **Touch:** the FT812's resistive panel, an ideal one, that the host presses and releases (`EveSetTouch` / `EveReleaseTouch`); the touch registers, `REG_TOUCH_TAG`, `CMD_TRACK`'s trackers, `CMD_SKETCH`, `CMD_CSKETCH`, `CMD_CALIBRATE` and `CMD_TOUCH_TRANSFORM` follow it ([docs/usage.md](docs/usage.md#6-interrupts-touch-and-sound)). `REG_TOUCH_MODE`, `REG_TOUCH_RZTHRESH`, `REG_TOUCH_DIRECT_XY` and the touch interrupts work as the datasheet says.
+- **Touch:** the FT812's resistive panel, an ideal one, that the host presses and releases (`EveSetTouch` / `EveReleaseTouch`); the touch registers, `REG_TOUCH_TAG`, `CMD_TRACK`'s trackers, `CMD_SKETCH`, `CMD_CSKETCH`, `CMD_CALIBRATE` and `CMD_TOUCH_TRANSFORM` follow it ([docs/usage.md](docs/usage.md#6-interrupts-touch-and-sound)). `REG_TOUCH_MODE`, `REG_TOUCH_RZTHRESH`, `REG_TOUCH_DIRECT_XY` and the touch interrupts work as the datasheet says. In `STANDBY` and `SLEEP` a press holds INT_N low, so the touch can wake the host.
 - **Pins:** `EveGetPins` reports GPIO0 ... GPIO3 and DISP (directions and levels) and the backlight (`REG_PWM_DUTY`, `REG_PWM_HZ`) with a count of changes; `EveSetPinInputs` gives the levels of the pins that are inputs ([docs/usage.md](docs/usage.md#6-interrupts-touch-and-sound)).
 - **Sound:** the sound effects and the sample playback, mixed sample for sample at 48 kHz; the host reads the output with `EveReadAudio` ([docs/usage.md](docs/usage.md#6-interrupts-touch-and-sound)).
 - **Not computed:** `REG_TAP_CRC` (reads 0).

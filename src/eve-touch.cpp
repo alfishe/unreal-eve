@@ -15,6 +15,8 @@
 // comes when the panel is pressed (in every mode), INT_TAG when REG_TOUCH_TAG changes,
 // INT_CONVCOMPLETE after each reading. REG_TOUCH_DIRECT_XY is the reading in 10 bits, bit 31
 // set while not pressed; REG_TOUCH_DIRECT_Z1Z2 stays 0.
+// In STANDBY and SLEEP [DS] the engine takes no readings and sets no flags; a press holds
+// INT_N low (EveIntAsserted) whatever the interrupt registers say. Not in PWRDOWN.
 #include "eve-internal.h"
 
 #include "eve-copro.h"
@@ -84,6 +86,9 @@ bool Accepted(const EveChip& chip)
 // Whether REG_TOUCH_MODE takes a reading for this cause
 bool Reads(const EveChip& chip, Cause cause)
 {
+    // Not ACTIVE: the engine's clock is gated
+    if (!ClockRunning(chip))
+        return false;
     const uint32_t mode = RegGet(chip, Reg::TouchMode) & kModeMask;
     switch (cause)
     {
@@ -190,7 +195,7 @@ void EveSetTouch(EveChip* chip, int32_t x, int32_t y, uint32_t pressure)
 {
     TouchState& t = chip->state.touch;
     t.engine = 1;
-    if (!t.touched && kTouchInterruptOnPress)
+    if (!t.touched && kTouchInterruptOnPress && ClockRunning(*chip))
         RaiseInterrupt(*chip, kIntTouch);
     t.touched = 1;
     t.x = x;

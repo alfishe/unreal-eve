@@ -164,6 +164,7 @@ EveReleaseTouch(chip);                                              /* lifted */
 - Until the first call the touch registers are plain registers that keep what the host writes to them. The touch is part of the saved state.
 - `REG_TOUCH_MODE` works as the datasheet says: 0 takes no readings, 1 one reading each time 1 is written, 2 one at each frame, 3 (the default) one whenever the touch changes and at each frame. A touch lighter than `REG_TOUCH_RZTHRESH` (`REG_TOUCH_RZ` above it) reads as none.
 - Interrupts: `INT_TOUCH` when the panel is pressed, `INT_TAG` when `REG_TOUCH_TAG` changes, `INT_CONVCOMPLETE` after each reading. `REG_TOUCH_DIRECT_XY` is the reading in 10 bits (bit 31 set while released); `REG_TOUCH_DIRECT_Z1Z2` stays 0.
+- In `STANDBY` and `SLEEP` the panel takes no readings and sets no flags, but a press holds INT_N low (`EveIntAsserted`) whatever the interrupt registers say, so the touch can wake the host. Not in `PWRDOWN`.
 
 **Pins and backlight.** The host sees the chip's pins as a board would:
 

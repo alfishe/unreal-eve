@@ -254,6 +254,7 @@ constexpr uint64_t kMulDivNegateBoth = 56;       // the product negated, divisor
 constexpr uint64_t kMulDivNegateCarry = 4;       // ... with a zero low word
 constexpr uint64_t kMulDivSubtract = 5;
 constexpr uint32_t kMulDivSteps = 32;
+constexpr uint64_t kDivideNegative = 35;         // a signed division's negative dividend
 
 // The 32 steps of the firmware's division, the clocks beyond their base
 uint64_t DivideSteps(uint32_t& high, uint32_t& low, uint32_t divisor)
@@ -279,6 +280,14 @@ uint64_t FirmwareDivisionClocks(uint64_t dividend, uint32_t divisor)
 {
     uint32_t high = static_cast<uint32_t>(dividend >> 32), low = static_cast<uint32_t>(dividend);
     return DivideSteps(high, low, divisor);
+}
+
+uint64_t FirmwareSignedDivisionClocks(int32_t dividend, uint32_t divisor)
+{
+    // A negative dividend: its magnitude divided, the sign put back on the quotient
+    // (measured over REG_CLOCK past 2^31 in CMD_CALIBRATE's pulse).
+    const uint32_t magnitude = dividend < 0 ? 0u - static_cast<uint32_t>(dividend) : static_cast<uint32_t>(dividend);
+    return (dividend < 0 ? kDivideNegative : 0) + FirmwareDivisionClocks(magnitude, divisor);
 }
 
 FirmwareMulDiv FirmwareMulDivRun(int32_t a, int32_t b, int32_t c)

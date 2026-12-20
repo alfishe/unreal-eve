@@ -491,11 +491,20 @@ void DecodeSpanWith(uint32_t* out, uint32_t count, int64_t sx, int64_t a, int32_
         }
         return;
     }
-    for (uint32_t i = 0; i < count; ++i, sx += a)
-    {
-        const int32_t tx = static_cast<int32_t>(sx >> kFixedShift);
-        out[i] = (tx >= 0 && tx < width) ? fetch(static_cast<uint32_t>(tx)) : 0;
-    }
+    // BORDER: x' moves one way (by A), so the texels outside the layout are a run at each
+    // end; the middle needs no bounds check
+    const auto inside = [&](uint32_t i) {
+        const int32_t tx = static_cast<int32_t>((sx + a * static_cast<int64_t>(i)) >> kFixedShift);
+        return tx >= 0 && tx < width;
+    };
+    uint32_t begin = 0, end = count;
+    while (begin < end && !inside(begin))
+        out[begin++] = 0;
+    while (end > begin && !inside(end - 1))
+        out[--end] = 0;
+    sx += a * static_cast<int64_t>(begin);
+    for (uint32_t i = begin; i < end; ++i, sx += a)
+        out[i] = fetch(static_cast<uint32_t>(sx >> kFixedShift));
 }
 
 template <typename Fetch>
@@ -754,6 +763,30 @@ bool DrawBitmapAffineFast(LineRun& run, const BitmapHandle& h, uint32_t base, ui
     const int32_t rows = static_cast<int32_t>(layoutHeight);
     const bool wrapX = h.wrapX != 0, wrapY = h.wrapY != 0;
     uint32_t* texels = run.texels;
+    if (!wrapX && !wrapY)
+    {
+        // BORDER on both axes: x' and y' each move one way, so the pixels inside the layout
+        // are one run (where both are); the texels outside it, at each end, are transparent
+        const auto inside = [&](uint32_t i) {
+            const int64_t step = static_cast<int64_t>(i);
+            const int32_t tx = static_cast<int32_t>((sx + a * step) >> kFixedShift);
+            const int32_t ty = static_cast<int32_t>((sy + d * step) >> kFixedShift);
+            return tx >= 0 && tx < width && ty >= 0 && ty < rows;
+        };
+        uint32_t begin = 0, end = count;
+        while (begin < end && !inside(begin))
+            texels[begin++] = 0;
+        while (end > begin && !inside(end - 1))
+            texels[--end] = 0;
+        sx += a * static_cast<int64_t>(begin);
+        sy += d * static_cast<int64_t>(begin);
+        WithLayoutFetch(run, h, layout, stride, [&](auto fetch) {
+            for (uint32_t i = begin; i < end; ++i, sx += a, sy += d)
+                texels[i] = fetch(static_cast<uint32_t>(sx >> kFixedShift), static_cast<uint32_t>(sy >> kFixedShift));
+        });
+        FinishFastSpan(run, first, texels, count);
+        return true;
+    }
     WithLayoutFetch(run, h, layout, stride, [&](auto fetch) {
         for (uint32_t i = 0; i < count; ++i, sx += a, sy += d)
         {
