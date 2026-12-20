@@ -184,6 +184,33 @@ constexpr bool kInflateZlibHeader = true;
 // CMD_MEMCPY copies forward, byte by byte.
 // CMD_MEDIAFIFO sets READ = WRITE = ptr.
 
+// --- Touch engine ---------------------------------------------------------------------
+
+// Taken from the datasheet; not yet checked on a real chip.
+// REG_TOUCH_MODE 3 (continuous, about 1000 readings a second): the ideal panel is read
+// whenever the host's touch changes and at every frame, not on a 1 ms grid.
+constexpr bool kTouchContinuousOnChange = true;
+// REG_TOUCH_MODE 1 (one-shot): the reading comes at once when 1 is written, not after the
+// conversion time (REG_TOUCH_CHARGE, REG_TOUCH_SETTLE, REG_TOUCH_OVERSAMPLE).
+constexpr bool kTouchOneShotAtOnce = true;
+// REG_TOUCH_RZTHRESH: a touch is accepted when REG_TOUCH_RZ <= the threshold (lower is
+// more pressure); a lighter one reads as no touch.
+constexpr bool kTouchThresholdInclusive = true;
+// INT_TOUCH: raised when the panel is pressed (in every REG_TOUCH_MODE, at any pressure),
+// not at each reading while it stays pressed.
+constexpr bool kTouchInterruptOnPress = true;
+// REG_TOUCH_DIRECT_XY: the panel's ADC reading, the ideal panel's pixel in 10 bits (bit 31
+// set while not pressed); REG_TOUCH_DIRECT_Z1Z2 stays 0 (how REG_TOUCH_RZ comes from Z1 and
+// Z2 is not documented).
+constexpr bool kTouchDirectXyFromPixel = true;
+
+// --- Pins ------------------------------------------------------------------------------
+
+// REG_GPIO (legacy) bits 0, 1, 7 and REG_GPIOX bits 0, 1, 15 are the same pins (GPIO0, GPIO1,
+// DISP), and so for the _DIR registers: a write to one shows in the other. Not yet checked on
+// a real chip.
+constexpr bool kGpioLegacyAliasesGpiox = true;
+
 // --- State -----------------------------------------------------------------------------
 
 // Capacity of the INFLIGHT state region: the largest image file the chip accepts plus the

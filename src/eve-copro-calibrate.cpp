@@ -50,6 +50,11 @@ constexpr int32_t kFixedOne = 0x10000;
 constexpr int32_t kDetLimit = 0x100000;
 constexpr uint32_t kSuccess = 0xFFFFFFFF, kFailure = 0;
 
+// Firmware timing of the solution: its own work, each halving of the determinant, and the
+// six muldivs (their clocks depend on the operands)
+constexpr uint64_t kSolveClocks = 1584;
+constexpr uint64_t kSolveHalving = 70;
+
 // The firmware's RAM (offsets in the 0x309000 region)
 constexpr uint32_t kReadingAt = 0x168;             // the reading kept while touched
 constexpr uint32_t kRawXAt = 0x16C, kRawYAt = 0x178, kTargetXAt = 0x184, kTargetYAt = 0x190;
@@ -85,13 +90,14 @@ void SetSpecial(EveChip& chip, uint32_t offset, uint32_t value)
     special.MarkDirtyRange(offset, kRingWordBytes);
 }
 
-uint32_t Target(const EveChip& chip, bool across, uint32_t percent)
+uint32_t Target(const EveChip& chip, bool across, uint32_t percent, uint64_t& clocks)
 {
     const bool portrait = (RegGet(chip, Reg::Rotate) & kPortraitBit) != 0;
     const uint32_t size = RegGet(chip, across != portrait ? Reg::Hsize : Reg::Vsize);
-    return static_cast<uint32_t>(FirmwareMulDivRun(static_cast<int32_t>(size), static_cast<int32_t>(percent),
-                                                   static_cast<int32_t>(kPercent))
-                                     .value);
+    const FirmwareMulDiv m =
+        FirmwareMulDivRun(static_cast<int32_t>(size), static_cast<int32_t>(percent), static_cast<int32_t>(kPercent));
+    clocks += m.clocks;
+    return static_cast<uint32_t>(m.value);
 }
 
 void PlaceDot(EveChip& chip, uint32_t index)
@@ -107,10 +113,15 @@ void PointSizeMacro(EveChip& chip, uint32_t size)
     WriteRegister32(chip, Reg::Macro1, Dl(kOpPointSize, size & kPointSizeMask));
 }
 
+void PulseAt(EveChip& chip, uint32_t clock)
+{
+    const int32_t signedClock = static_cast<int32_t>(clock);
+    PointSizeMacro(chip, (0u - static_cast<uint32_t>(signedClock / static_cast<int32_t>(kPulseClocks))) & kPulseMask);
+}
+
 void Pulse(EveChip& chip)
 {
-    const int32_t clock = static_cast<int32_t>(RegReadValue(chip, RegisterInfo(chip, Reg::Clock)));
-    PointSizeMacro(chip, (0u - static_cast<uint32_t>(clock / static_cast<int32_t>(kPulseClocks))) & kPulseMask);
+    PulseAt(chip, RegReadValue(chip, RegisterInfo(chip, Reg::Clock)));
 }
 
 bool Released(uint32_t raw)
@@ -202,9 +213,11 @@ int32_t Cross(const int32_t t[kTargets], const int32_t u[kTargets])
     return static_cast<int32_t>(sum);
 }
 
-// The transform from the readings, written to REG_TOUCH_TRANSFORM_A ... F; the result
-uint32_t Solve(EveChip& chip)
+// The transform from the readings, written to REG_TOUCH_TRANSFORM_A ... F; the result.
+// The firmware's clocks for it go to `clocks`.
+uint32_t Solve(EveChip& chip, uint64_t& clocks)
 {
+    clocks = kSolveClocks;
     int32_t x[kTargets], y[kTargets], tx[kTargets], ty[kTargets];
     for (uint32_t i = 0; i < kTargets; ++i)
     {
@@ -216,7 +229,9 @@ uint32_t Solve(EveChip& chip)
     // The firmware's signs: det = sum x[i] (y[i + 2] - y[i + 1])
     const int32_t det = static_cast<int32_t>(0u - Wrap(Cross(x, y)));
     const auto coefficient = [&](int32_t numerator, int32_t divisor) {
-        return static_cast<uint32_t>(FirmwareMulDivRun(numerator, kFixedOne, divisor).value);
+        const FirmwareMulDiv m = FirmwareMulDivRun(numerator, kFixedOne, divisor);
+        clocks += m.clocks;
+        return static_cast<uint32_t>(m.value);
     };
     const Reg rows[2][3] = {{Reg::TouchTransformA, Reg::TouchTransformB, Reg::TouchTransformC},
                             {Reg::TouchTransformD, Reg::TouchTransformE, Reg::TouchTransformF}};
@@ -230,6 +245,7 @@ uint32_t Solve(EveChip& chip)
     while (d > kDetLimit || d < -kDetLimit)
     {
         d >>= 1;
+        clocks += kSolveHalving;
         for (uint32_t i = 0; i < kTargets; ++i)
         {
             x[i] >>= 1;
@@ -249,6 +265,234 @@ uint32_t Solve(EveChip& chip)
         WriteRegister32(chip, rows[row][2], coefficient(static_cast<int32_t>(0u - sum), d));
     }
     return det != 0 ? kSuccess : kFailure;
+}
+
+// --- Firmware timing ----------------------------------------------------------------------
+//
+// With firmware timing the command follows the firmware's loops read by read, in REG_CLOCK
+// time, each read seeing the inputs (REG_TOUCH_RAW_XY, REG_TOUCH_RZ, REG_FRAMES,
+// REG_DLSWAP) of its moment. The clocks below are offsets of the firmware's reads, counted
+// along the firmware.
+//  - REG_DLSWAP is polled every kSwapRound clocks; once it reads 0 the targets are worked
+//    out (their muldivs) and the first round of the wait for a tap begins.
+//  - A wait round reads REG_CLOCK, divides it by 100000 for the dot's pulse (a division of
+//    its own length), writes REG_MACRO_1, reads REG_TOUCH_RAW_XY.
+//  - Touched, it reads REG_FRAMES, then (resistive) REG_TOUCH_RZ for the lowest and goes
+//    round reading REG_TOUCH_RZ and, when it is no higher than the lowest, REG_TOUCH_RAW_XY
+//    (kept unless negative), then REG_TOUCH_RAW_XY again: negative is the release. A
+//    capacitive panel's round reads REG_TOUCH_RAW_XY once; a release ends it after a reading.
+//  - Released, it reads REG_FRAMES: a tap too short goes back to waiting, a tap taken clicks
+//    and the next target's wait begins; after the third the transform is solved.
+enum : uint8_t
+{
+    kAtNone,
+    kAtSwapPoll,   // REG_DLSWAP
+    kAtWaitClock,  // the wait round's REG_CLOCK
+    kAtWaitRaw,    // its REG_TOUCH_RAW_XY
+    kAtDownFrames, // REG_FRAMES at the touch
+    kAtHeldStart,  // the first REG_TOUCH_RZ (resistive)
+    kAtHeldRz,     // a round's REG_TOUCH_RZ
+    kAtHeldRaw,    // its REG_TOUCH_RAW_XY to keep
+    kAtHeldLast,   // its REG_TOUCH_RAW_XY for the release
+    kAtCapStart,   // the first REG_TOUCH_RAW_XY (capacitive)
+    kAtCapRaw,     // a round's REG_TOUCH_RAW_XY (capacitive)
+    kAtUpFrames,   // REG_FRAMES at the release
+    kAtDone,       // the third tap taken
+};
+
+constexpr uint64_t kBeginToPoll = 380;          // the list built and shown
+constexpr uint64_t kSwapRound = 6;
+constexpr uint64_t kSwapToRound = 185;          // + the targets' muldivs
+constexpr uint64_t kWaitClockRead = 2;
+constexpr uint64_t kWaitRawRead = 613;          // + the division
+constexpr uint64_t kWaitRound = 626;            // + the division
+constexpr uint64_t kDownFramesRead = 28;        // after the read that saw the touch
+constexpr uint64_t kDownFirstRead = 46;
+constexpr uint64_t kHeldFirstToRound = 2;
+constexpr uint64_t kHeldRzRead = 2;
+constexpr uint64_t kHeldLastReadHigher = 10;    // REG_TOUCH_RZ above the lowest
+constexpr uint64_t kHeldRawRead = 9;
+constexpr uint64_t kHeldLastReadNegative = 20;  // the reading to keep was negative
+constexpr uint64_t kHeldLastReadKept = 22;
+constexpr uint64_t kHeldNextRound = 6;          // after the release read
+constexpr uint64_t kHeldUpFramesRead = 22;
+constexpr uint64_t kCapFirstToRound = 3;
+constexpr uint64_t kCapRawRead = 3;
+constexpr uint64_t kCapRound = 16;
+constexpr uint64_t kCapUpFramesRead = 27;
+constexpr uint64_t kShortToRound = 11;          // after the REG_FRAMES read
+constexpr uint64_t kTakenToRound = 87;
+constexpr uint64_t kSolveShorter = 397;         // the solution's own clocks here, less than CMD_TOUCH_TRANSFORM's
+
+bool Negative(uint32_t v)
+{
+    return static_cast<int32_t>(v) < 0;
+}
+
+uint64_t FirmwareNow(const EveChip& chip)
+{
+    return chip.state.scan.clocksSinceReset - chip.pumpLeft;
+}
+
+void StartRound(CalibrateClockState& k, uint64_t at)
+{
+    k.round = at;
+    k.at = kAtWaitClock;
+    k.next = at + kWaitClockRead;
+}
+
+void TakeTap(EveChip& chip, CalibrateClockState& k)
+{
+    CoproState& c = chip.state.copro;
+    WriteRegister32(chip, Reg::Sound, kClickSound);
+    WriteRegister32(chip, Reg::Play, kPlay);
+    const uint32_t reading = Special(chip, kReadingAt);
+    SetSpecial(chip, kRawXAt + kRingWordBytes * c.done, reading >> kHalfShift);
+    SetSpecial(chip, kRawYAt + kRingWordBytes * c.done, reading & kHalfMask);
+    if (++c.done == kTargets)
+    {
+        c.stage = kStageSolve;
+        k.doneAt = k.next;
+        k.at = kAtDone;
+        return;
+    }
+    PlaceDot(chip, c.done);
+    StartRound(k, k.next + kTakenToRound);
+}
+
+// The firmware's reads before `until`, with the inputs held
+void RunReads(EveChip& chip, uint64_t until)
+{
+    CalibrateClockState& k = chip.state.calibrateClock;
+    CoproState& c = chip.state.copro;
+    while (k.at != kAtNone && k.at != kAtDone && k.next < until)
+    {
+        switch (k.at)
+        {
+        case kAtSwapPoll:
+            if (k.dlswap != 0)
+            {
+                k.next += kSwapRound;
+                break;
+            }
+            c.stage = kStageWait;
+            PlaceDot(chip, 0);
+            StartRound(k, k.next + kSwapToRound + k.divide);
+            break;
+        case kAtWaitClock:
+        {
+            const uint32_t clock = static_cast<uint32_t>(k.next);
+            k.divide = static_cast<uint32_t>(FirmwareDivisionClocks(clock, kPulseClocks));
+            PulseAt(chip, clock);
+            k.at = kAtWaitRaw;
+            k.next = k.round + kWaitRawRead + k.divide;
+            break;
+        }
+        case kAtWaitRaw:
+            if (k.raw == kNoTouch)
+            {
+                StartRound(k, k.round + kWaitRound + k.divide);
+                break;
+            }
+            SetSpecial(chip, kReadingAt, k.raw);
+            PointSizeMacro(chip, kTouchedSize);
+            k.round = k.next;
+            k.at = kAtDownFrames;
+            k.next = k.round + kDownFramesRead;
+            break;
+        case kAtDownFrames:
+        {
+            k.downFrames = k.frames;
+            const bool capacitive = ((RegGet(chip, Reg::TouchConfig) >> kCapacitiveBit) & 1) == 0;
+            k.at = capacitive ? kAtCapStart : kAtHeldStart;
+            k.next = k.round + kDownFirstRead;
+            break;
+        }
+        case kAtHeldStart:
+            k.lowest = k.rz;
+            k.round = k.next + kHeldFirstToRound;
+            k.at = kAtHeldRz;
+            k.next = k.round + kHeldRzRead;
+            break;
+        case kAtHeldRz:
+            if (static_cast<int32_t>(k.lowest) < static_cast<int32_t>(k.rz))
+            {
+                k.at = kAtHeldLast;
+                k.next = k.round + kHeldLastReadHigher;
+                break;
+            }
+            k.lowest = k.rz;
+            k.at = kAtHeldRaw;
+            k.next = k.round + kHeldRawRead;
+            break;
+        case kAtHeldRaw:
+            k.at = kAtHeldLast;
+            if (Negative(k.raw))
+            {
+                k.next = k.round + kHeldLastReadNegative;
+                break;
+            }
+            SetSpecial(chip, kReadingAt, k.raw);
+            k.next = k.round + kHeldLastReadKept;
+            break;
+        case kAtHeldLast:
+            if (Negative(k.raw))
+            {
+                k.at = kAtUpFrames;
+                k.next += kHeldUpFramesRead;
+                break;
+            }
+            k.round = k.next + kHeldNextRound;
+            k.at = kAtHeldRz;
+            k.next = k.round + kHeldRzRead;
+            break;
+        case kAtCapStart:
+            k.previous = k.raw;
+            k.round = k.next + kCapFirstToRound;
+            k.at = kAtCapRaw;
+            k.next = k.round + kCapRawRead;
+            break;
+        case kAtCapRaw:
+            if (!Negative(k.previous) && Negative(k.raw))
+            {
+                SetSpecial(chip, kReadingAt, k.previous);
+                k.at = kAtUpFrames;
+                k.next += kCapUpFramesRead;
+                break;
+            }
+            k.previous = k.raw;
+            k.next += kCapRound;
+            break;
+        case kAtUpFrames:
+            if (static_cast<int32_t>(k.frames - k.downFrames) < kShortestTap)
+            {
+                StartRound(k, k.next + kShortToRound);
+                break;
+            }
+            TakeTap(chip, k);
+            break;
+        default:
+            k.at = kAtNone;
+            break;
+        }
+    }
+}
+
+void TakeInputs(const EveChip& chip, CalibrateClockState& k)
+{
+    k.raw = RegGet(chip, Reg::TouchRawXy);
+    k.rz = RegGet(chip, Reg::TouchRz);
+    k.frames = RegGet(chip, Reg::Frames);
+    k.dlswap = RegGet(chip, Reg::Dlswap);
+}
+
+// The reads before now with the inputs seen so far: the inputs change only when the
+// coprocessor is kicked (a host write, a frame, a swap). A read now waits: a write of this
+// same clock comes before it.
+void FollowTimed(EveChip& chip)
+{
+    RunReads(chip, FirmwareNow(chip));
+    TakeInputs(chip, chip.state.calibrateClock);
 }
 
 } // namespace
@@ -272,19 +516,37 @@ bool CalibrateBegin(EveChip& chip)
         if (!WriteDlWord(chip, word))
             return false;
     WriteRegister32(chip, Reg::Dlswap, kDlswapFrame);
+    uint64_t clocks = 0;
     for (uint32_t i = 0; i < kTargets; ++i)
     {
-        SetSpecial(chip, kTargetXAt + kRingWordBytes * i, Target(chip, true, kTargetAcross[i]));
-        SetSpecial(chip, kTargetYAt + kRingWordBytes * i, Target(chip, false, kTargetDown[i]));
+        SetSpecial(chip, kTargetXAt + kRingWordBytes * i, Target(chip, true, kTargetAcross[i], clocks));
+        SetSpecial(chip, kTargetYAt + kRingWordBytes * i, Target(chip, false, kTargetDown[i], clocks));
     }
     c.stage = kStageSwap;
     c.done = 0;
+    if (chip.firmwareTiming)
+    {
+        CalibrateClockState& k = chip.state.calibrateClock;
+        k = CalibrateClockState{};
+        TakeInputs(chip, k);
+        k.at = kAtSwapPoll;
+        k.next = FirmwareNow(chip) + chip.state.timing.charged + kBeginToPoll;
+        k.divide = static_cast<uint32_t>(clocks); // the targets' muldivs, until the swap
+    }
     return false;
 }
 
 StepPlan CalibratePlan(EveChip& chip)
 {
     CoproState& c = chip.state.copro;
+    if (chip.firmwareTiming && chip.state.calibrateClock.at != kAtNone)
+    {
+        FollowTimed(chip);
+        if (chip.state.calibrateClock.at == kAtDone)
+            return StepPlan{true, 0, 0};
+        c.phase = EVE_COPRO_EXECUTING;
+        return NotReady();
+    }
     if (c.stage == kStageSwap)
     {
         if (RegGet(chip, Reg::Dlswap) != 0)
@@ -314,13 +576,43 @@ void TouchTransformCommand(EveChip& chip)
         SetSpecial(chip, kTargetXAt + kRingWordBytes * i, c.params[2 * kTargets + 2 * i]);
         SetSpecial(chip, kTargetYAt + kRingWordBytes * i, c.params[2 * kTargets + 2 * i + 1]);
     }
-    WriteRingResult(chip, kResultParam, Solve(chip));
+    uint64_t clocks = 0;
+    WriteRingResult(chip, kResultParam, Solve(chip, clocks));
+    Charge(chip, clocks);
 }
 
 void CalibrateApply(EveChip& chip)
 {
-    WriteRingResult(chip, 0, Solve(chip));
+    uint64_t clocks = 0;
+    WriteRingResult(chip, 0, Solve(chip, clocks));
+    CalibrateClockState& k = chip.state.calibrateClock;
+    if (chip.firmwareTiming && k.at == kAtDone)
+    {
+        // The end at the firmware's time: what was charged before is spent in the loops
+        const uint64_t end = k.doneAt + clocks - kSolveShorter, now = FirmwareNow(chip);
+        chip.state.timing.charged = 0;
+        Charge(chip, end > now ? end - now : 0);
+    }
+    else
+        Charge(chip, clocks);
+    k = CalibrateClockState{};
     CompleteCommand(chip);
+}
+
+uint64_t CalibrateClocksToRead(const EveChip& chip)
+{
+    // Woken for the reads that lead to what shows: the dot placed after the swap, its size at
+    // a touch, a tap's end (the click, the next dot, the result). The dot's pulse in each
+    // round shows at the next kick (a frame at the latest).
+    const CalibrateClockState& k = chip.state.calibrateClock;
+    const bool released = Negative(k.raw) && (k.at == kAtHeldRz || k.at == kAtHeldRaw || k.at == kAtHeldLast ||
+                                               k.at == kAtCapRaw);
+    const bool shows = released || k.at == kAtUpFrames || (k.at == kAtSwapPoll && k.dlswap == 0) ||
+                       (k.at == kAtWaitRaw && k.raw != kNoTouch);
+    if (!chip.firmwareTiming || !CalibrateWaiting(chip) || !shows)
+        return UINT64_MAX;
+    const uint64_t now = FirmwareNow(chip);
+    return k.next > now ? k.next - now : 1;
 }
 
 bool CalibrateWaiting(const EveChip& chip)

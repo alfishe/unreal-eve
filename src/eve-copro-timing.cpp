@@ -915,8 +915,15 @@ constexpr uint64_t kResumeFirstParameter = 15; // the commands that read inputs,
 constexpr uint64_t kResumeSecondParameter = 41;
 constexpr uint64_t kResumeResultLeft = 69;     // a result: what is left after its word comes
 
+// CMD_TOUCH_TRANSFORM reads its twelve inputs (copying them to its RAM), solves, then
+// waits for the result's word: the clocks gone when input `n` is missing
+constexpr uint32_t kTouchTransformInputs = 12;
+constexpr uint64_t kTouchTransformGone[kTouchTransformInputs] = {18, 44, 71, 97, 124, 150, 216, 242, 269, 295, 322, 348};
+
 uint64_t FirmwareResumeGone(uint32_t command, uint32_t paramsRead)
 {
+    if (command == kCmdTouchTransform)
+        return paramsRead < kTouchTransformInputs ? kTouchTransformGone[paramsRead] : 0;
     if (command == kCmdRegread || command == kCmdMemcrc)
     {
         const uint32_t inputs = command == kCmdRegread ? 1 : 2;
@@ -931,6 +938,13 @@ uint64_t FirmwareResumeGone(uint32_t command, uint32_t paramsRead)
 uint64_t FirmwareResumeClocks(uint32_t command, uint32_t paramsRead, uint64_t clocks, bool& known)
 {
     known = true;
+    if (command == kCmdTouchTransform)
+    {
+        if (paramsRead >= kTouchTransformInputs)
+            return kResumeResultLeft;
+        const uint64_t gone = kTouchTransformGone[paramsRead];
+        return clocks > gone ? clocks - gone : 0;
+    }
     // REGREAD (address; result) and MEMCRC (address, size; result)
     if (command == kCmdRegread || command == kCmdMemcrc)
     {

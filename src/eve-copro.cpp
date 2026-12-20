@@ -663,6 +663,7 @@ void Pump(EveChip& chip, uint64_t budget)
     CoproState& c = chip.state.copro;
     for (;;)
     {
+        chip.pumpLeft = budget;
         if (c.phase == EVE_COPRO_FAULT || c.phase == EVE_COPRO_RESET)
             break;
         if (c.step != CoproStep::None)
@@ -673,6 +674,7 @@ void Pump(EveChip& chip, uint64_t budget)
                 break;
             }
             budget -= c.stall;
+            chip.pumpLeft = budget;
             c.stall = 0;
             const CoproStep step = c.step;
             const uint32_t command = step == CoproStep::Start ? RingWordAt(chip, 0) : c.command;
@@ -755,6 +757,7 @@ void Pump(EveChip& chip, uint64_t budget)
         c.stepUnits = plan.units;
         c.stall = plan.cost;
     }
+    chip.pumpLeft = 0;
     chip.coproBusy = false;
 }
 
@@ -1210,14 +1213,16 @@ uint64_t CoproClocksToNextEvent(const EveChip& chip)
     const CoproState& c = chip.state.copro;
     if (c.step != CoproStep::None)
         return c.stall;
-    // Waiting: the interrupt timer, if armed.
-    return chip.state.timer.armed && CoproWaiting(chip) ? TimerClocksLeft(chip) : UINT64_MAX;
+    // Waiting: the interrupt timer, if armed; CMD_CALIBRATE's reads
+    const uint64_t timer = chip.state.timer.armed && CoproWaiting(chip) ? TimerClocksLeft(chip) : UINT64_MAX;
+    return std::min(timer, CalibrateClocksToRead(chip));
 }
 
 void CoproSwapDone(EveChip& chip)
 {
     // CMD_LOGO counts clocks from the swap: CoproRun plans it at the end of this step
-    if (chip.state.copro.phase == EVE_COPRO_WAITING_SWAP && chip.state.copro.command != kCmdLogo)
+    if ((chip.state.copro.phase == EVE_COPRO_WAITING_SWAP && chip.state.copro.command != kCmdLogo) ||
+        CalibrateWaiting(chip)) // its loop polls REG_DLSWAP
         CoproKick(chip);
 }
 

@@ -397,6 +397,7 @@ bool CalibrateBegin(EveChip& chip);
 StepPlan CalibratePlan(EveChip& chip);
 void CalibrateApply(EveChip& chip);
 bool CalibrateWaiting(const EveChip& chip); // waits for a tap: a touch or a frame may move it on
+uint64_t CalibrateClocksToRead(const EveChip& chip); // firmware timing: to its next read that must be run
 void TouchTransformCommand(EveChip& chip);  // CMD_TOUCH_TRANSFORM, with its parameters
 
 // --- Widgets (eve-copro-widgets.cpp) -------------------------------------------------------

@@ -162,6 +162,25 @@ EveReleaseTouch(chip);                                              /* lifted */
 - `REG_TOUCH_TAG_XY` and `REG_TOUCH_TAG` are looked up when the scan draws the point's line, so they follow at the next frame, and only while the output draws (`EveSetOutput`'s `drawing` = 1). Released, they read `0x80008000` and 0.
 - The trackers of `CMD_TRACK`, `CMD_SKETCH`, `CMD_CSKETCH` and `CMD_CALIBRATE` follow the touch. `CMD_CALIBRATE` needs each tap held 4 frames or more, as on the chip.
 - Until the first call the touch registers are plain registers that keep what the host writes to them. The touch is part of the saved state.
+- `REG_TOUCH_MODE` works as the datasheet says: 0 takes no readings, 1 one reading each time 1 is written, 2 one at each frame, 3 (the default) one whenever the touch changes and at each frame. A touch lighter than `REG_TOUCH_RZTHRESH` (`REG_TOUCH_RZ` above it) reads as none.
+- Interrupts: `INT_TOUCH` when the panel is pressed, `INT_TAG` when `REG_TOUCH_TAG` changes, `INT_CONVCOMPLETE` after each reading. `REG_TOUCH_DIRECT_XY` is the reading in 10 bits (bit 31 set while released); `REG_TOUCH_DIRECT_Z1Z2` stays 0.
+
+**Pins and backlight.** The host sees the chip's pins as a board would:
+
+```c
+EvePins pins;
+EveGetPins(chip, &pins);
+if (pins.changes != lastChanges) {               /* something changed since the last look */
+    lastChanges = pins.changes;
+    bool displayOn = (pins.direction & pins.level & EVE_PIN_DISP) != 0;
+    /* backlight: pins.backlightDuty (0 off ... 128 full) at pins.backlightHz */
+}
+EveSetPinInputs(chip, EVE_PIN_GPIO2);            /* GPIO2 high on the board, if it is an input */
+```
+
+- `direction` and `level` hold GPIO0 ... GPIO3 (`EVE_PIN_GPIO0` ... `EVE_PIN_GPIO3`) and DISP (`EVE_PIN_DISP`); a bit set in `direction` is an output. An output reads back the level written, an input the level given by `EveSetPinInputs`.
+- The legacy `REG_GPIO` / `REG_GPIO_DIR` (bits 0, 1, 7) and `REG_GPIOX` / `REG_GPIOX_DIR` (bits 0, 1, 15) are the same pins: a write to one shows in the other.
+- `changes` counts the writes that change a direction, an output level or the backlight. The input levels are a board setting and are not saved with the state.
 
 The chip has no capacitive engine (that is the FT811's and FT813's).
 
@@ -237,7 +256,7 @@ A line's budget is the clocks the chip has for it (`REG_HCYCLE` × `REG_PCLK`); 
 | Path | What |
 |---|---|
 | `include/eve/` | the public API: `eve.h`, `decoders.h`, `version.h` |
-| `src/` | the library: one source per part (`eve-spi`, `eve-registers`, `eve-timing`, `eve-dl`, `eve-raster`, `eve-bitmap`, `eve-pixel`, `eve-output`, `eve-copro*`, `eve-touch`, `eve-audio`, `eve-state`, `eve-debug`, `eve-decoders`); `eve-tunables.h` holds every choice the documents leave open |
+| `src/` | the library: one source per part (`eve-spi`, `eve-registers`, `eve-timing`, `eve-dl`, `eve-raster`, `eve-bitmap`, `eve-pixel`, `eve-output`, `eve-copro*`, `eve-touch`, `eve-pins`, `eve-audio`, `eve-state`, `eve-debug`, `eve-decoders`); `eve-tunables.h` holds every choice the documents leave open |
 | `vendor/` | the built-in decoders (miniz `tinfl`, `stb_image`) |
 | `rom/` | the FT81x ROM image (Bridgetek's, see its README) |
 | `cmake/` | the symbol check, the package files and the package test |

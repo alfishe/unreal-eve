@@ -92,6 +92,7 @@ set(EVE_SOURCES
     src/eve-copro-widgets.cpp
     src/eve-copro-touch.cpp
     src/eve-copro-calibrate.cpp
+    src/eve-pins.cpp
     src/eve-touch.cpp
     src/eve-copro-logo.cpp
     src/eve-copro-media.cpp

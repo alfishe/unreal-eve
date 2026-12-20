@@ -108,7 +108,10 @@ enum class RegEffect : uint8_t
     Play,          // sound effect start
     PlaybackPlay,  // audio playback start
     MediafifoWrite, // media FIFO data arrived
-    Snapshot        // REG_RENDERMODE / REG_SNAPSHOT: a snapshot line the host asks for
+    Snapshot,       // REG_RENDERMODE / REG_SNAPSHOT: a snapshot line the host asks for
+    TouchMode,      // REG_TOUCH_MODE: a one-shot reading
+    Pins,           // REG_GPIO(X)(_DIR): the pins (REG_GPIO and REG_GPIOX are the same pins)
+    Backlight       // REG_PWM_DUTY / REG_PWM_HZ
 };
 
 enum RegFlags : uint8_t
@@ -532,10 +535,28 @@ struct TouchState
     uint8_t touched;      // the panel is pressed at (x, y)
     uint8_t looked;       // the scan has looked the touch's tag up this frame
     uint8_t tagChanged;   // and changed REG_TOUCH_TAG_XY / REG_TOUCH_TAG
-    uint8_t reserved[3];
+    uint8_t sampled;      // the last reading took a touch (pressed, at or under REG_TOUCH_RZTHRESH)
+    uint8_t reserved[2];
     int32_t x, y;         // the panel's reading: the pixel pressed
     uint32_t pressure;    // REG_TOUCH_RZ while pressed
     uint32_t reserved2;
+};
+
+// Firmware timing of CMD_CALIBRATE: its loops run as the firmware's would, read by read, in
+// REG_CLOCK time (eve-copro-calibrate.cpp). The inputs are what the firmware saw since the
+// last change of them.
+struct CalibrateClockState
+{
+    uint64_t next;        // REG_CLOCK time of its next read
+    uint64_t round;       // the start of the round it is in
+    uint64_t doneAt;      // when the third tap was taken (its REG_FRAMES read)
+    uint32_t raw, rz, frames, dlswap; // the inputs
+    uint32_t lowest;      // the lowest REG_TOUCH_RZ of the touch
+    uint32_t previous;    // the reading before (capacitive)
+    uint32_t downFrames;  // REG_FRAMES when the touch came
+    uint32_t divide;      // the division's clocks in this wait round
+    uint8_t at;           // the read it waits for (0: not running)
+    uint8_t reserved[7];
 };
 
 struct ControlState
@@ -560,12 +581,13 @@ struct ControlState
     InterruptTimerState timer; // version 11
     FifoTimingState fifoTiming; // version 12
     TouchState touch;           // version 14
-    SoundState sound;           // last: version 15
+    SoundState sound;           // version 15
+    CalibrateClockState calibrateClock; // last: version 16
 };
 static_assert(std::is_trivially_copyable<ControlState>::value, "ControlState must be trivially copyable");
 
 constexpr uint32_t kStateMagic = 0x31455645; // "EVE1"
-constexpr uint32_t kStateVersion = 15; // 8: FrameMetricsState, 9: AnimationState, 10: SketchState, 11: CoproTimingState, InterruptTimerState, 12: FifoTimingState, 13: VideoState's fields, 14: TouchState, 15: SoundState
+constexpr uint32_t kStateVersion = 16; // 8: FrameMetricsState, 9: AnimationState, 10: SketchState, 11: CoproTimingState, InterruptTimerState, 12: FifoTimingState, 13: VideoState's fields, 14: TouchState, 15: SoundState, 16: CalibrateClockState
 constexpr uint32_t kStateVersionWithoutAnimation = 8;
 constexpr size_t kStateSizeWithoutAnimation = offsetof(ControlState, animation);
 constexpr uint32_t kStateVersionWithoutSketch = 9;
@@ -579,6 +601,8 @@ constexpr uint32_t kStateVersionWithoutTouch = 13;
 constexpr size_t kStateSizeWithoutTouch = offsetof(ControlState, touch);
 constexpr uint32_t kStateVersionWithoutSound = 14;
 constexpr size_t kStateSizeWithoutSound = offsetof(ControlState, sound);
+constexpr uint32_t kStateVersionWithoutCalibrateClock = 15;
+constexpr size_t kStateSizeWithoutCalibrateClock = offsetof(ControlState, calibrateClock);
 
 struct PaletteCache
 {
@@ -644,6 +668,11 @@ struct EveChip
         uint32_t loadImagePerPixel;
     } costs;
 
+    // The board's pins (host configuration, not saved): EveSetPinInputs, and the count of
+    // changes EveGetPins reports.
+    uint32_t pinInputs;
+    uint64_t pinChanges;
+
     // Firmware timing (host configuration, not saved): EveSetCoprocessorTiming.
     bool firmwareTiming;
     uint64_t charge;      // firmware clocks of the step being applied
@@ -677,6 +706,7 @@ struct EveChip
 
     // Derived coprocessor state (never saved, rebuilt after a restore).
     bool coproBusy;                        // re-entrancy guard of the coprocessor pump
+    uint64_t pumpLeft;                     // the pump's clocks not run yet: its time is REG_CLOCK - this
     std::unique_ptr<uint8_t[]> decoderState; // inflate state of a decoder that is not plain
     std::unique_ptr<uint8_t[]> workBuffer;   // decoder output before it goes to memory
     std::unique_ptr<uint8_t[]> inputBuffer;  // ring data handed to a decoder in one piece
@@ -863,6 +893,10 @@ void CoproSetFirmwareTiming(EveChip& chip, bool on); // EveSetCoprocessorTiming
 void DropTimingHold(EveChip& chip);           // firmware timing: forget the unpublished step
 void AnimationFrame(EveChip& chip);            // a new REG_FRAMES: the animation's REG_MACRO_0/1
 void TouchFrame(EveChip& chip);                // the touch engine's reading at a frame's end
+void TouchModeWritten(EveChip& chip); // REG_TOUCH_MODE written: 1 asks for one reading
+void PinsWritten(EveChip& chip, Reg reg, uint32_t oldValue); // a pin register written
+void BacklightWritten(EveChip& chip, uint32_t value, uint32_t oldValue);
+uint32_t PinRegisterValue(const EveChip& chip, Reg reg); // REG_GPIO / REG_GPIOX as read: inputs from the board
 void StartSketch(EveChip& chip);               // CMD_SKETCH / CMD_CSKETCH from the parameters
 void SketchReset(EveChip& chip);               // reset and CMD_COLDSTART: no last position
 void TouchChanged(EveChip& chip);              // REG_TOUCH_SCREEN_XY changed: the idle hook sees it
