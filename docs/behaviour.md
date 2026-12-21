@@ -72,8 +72,8 @@ The FT812 as the FT81x datasheet and programming guide describe it, and as the c
 | Point | Choice |
 |---|---|
 | Where a pixel is sampled | at its integer position (observed) |
-| Antialiasing of points, lines, rectangles | a measured coverage table; about 3 % of the soft-edge pixels of a slanted line may differ by one step (at most 16 of 255 levels) |
-| Edge strips | not antialiased; one span per line; one or two lines in a thousand of a slanted edge may differ by one pixel |
+| Antialiasing of points, lines, rectangles | a measured coverage table; the foot of a pixel's perpendicular on a line is found in the chip's own short-mantissa arithmetic, so slanted lines' soft edges come out as on the chip (observed) |
+| Edge strips | not antialiased; one span per line; a slanted edge's x in the same arithmetic as lines (observed) |
 | `BILINEAR` | samples at x' itself, no half-texel offset (observed) |
 | Widening n-bit channels | bit replication (L4 x → 17x), so full white stays full white |
 | 8-bit products (color, blend) | `(a × b + 127) / 255` |
@@ -100,6 +100,9 @@ The FT812 as the FT81x datasheet and programming guide describe it, and as the c
 | `OPT_NOTEAR` | waits for the next frame |
 | `CMD_MEMCRC` | CRC-32 as zlib computes it |
 | `REG_CMD_DL` after fault recovery | unchanged |
+| `REG_CMD_DL` written by the host | any value; a display list word at an unaligned one faults with nothing stored; after the word at 0x1FFC it stays at 0x1FFF (observed) |
+| `CMD_APPEND` | adds its length to `REG_CMD_DL` first (13 bits, wrapping), then copies that many bytes, any length and alignment, to where the list was (observed) |
+| Negative pointer (bit 31) of `CMD_INFLATE` / `CMD_LOADIMAGE` | the end of the last inflate / the last image written; `CMD_COLDSTART` clears both (observed) |
 | `CMD_INFLATE` input | a zlib stream with its 2-byte header |
 | JPEG without a scan | `CMD_LOADIMAGE` and the video commands end with no image and no display list words (observed) |
 | JPEG without SOF0 | decoded with the width and height left in the JPEG block's registers by the last image (observed) |
@@ -108,6 +111,8 @@ The FT812 as the FT81x datasheet and programming guide describe it, and as the c
 | `CMD_SKETCH` / `CMD_CSKETCH` line with firmware timing | the drawing's time counted per step; the rate sizes the step from `REG_CLOCK` as the chip reads it (observed) |
 | Wake from idle with firmware timing | depends on which look of the idle loop sees the new words: 11 and 19 clocks after a command's end, then after 63 and the hook, then every 36 and the hook (observed) |
 | A parameter or `CMD_MEMWRITE` data word that comes late, with firmware timing | seen at the next look of a wait loop like the idle one; the first `CMD_TRACK` clears the tracker table before it reads its parameters (observed) |
+| `CMD_DLSTART` waiting for a swap, with firmware timing | looks 44 clocks after its start, then every 29 and the hook; goes on 43 clocks after the look that sees the swap done. `CMD_SWAP` writes `REG_DLSWAP` 8 clocks before its end (observed) |
+| `CMD_SNAPSHOT2` with the scan running, with firmware timing | waits on the scan for 46 clocks before it reads its parameters and restores `REG_PCLK` / `REG_VCYCLE` in 10 more at its end (observed) |
 
 ### Audio
 

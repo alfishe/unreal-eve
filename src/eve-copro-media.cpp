@@ -725,6 +725,8 @@ bool StartWriting(EveChip& chip, uint32_t address, uint8_t nextStage)
     c.stage = nextStage;
     c.total = bytes;
     c.done = 0;
+    if (c.command == kCmdLoadimage)
+        chip.state.pointers.imageEnd = address + bytes; // a negative pointer's next image
     return true;
 }
 
@@ -1977,6 +1979,7 @@ bool MediaBegin(EveChip& chip)
         RegSet(chip, Reg::MediafifoWrite, 0);
         return true;
     case kCmdLoadimage:
+        c.params[0] = OutputPointer(c.params[0], chip.state.pointers.imageEnd);
         c.stage = kCollect;
         c.scanPos = 0;
         c.scanEntropy = 0;
