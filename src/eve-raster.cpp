@@ -86,45 +86,46 @@ template <LineMode Mode, typename CoverageAt>
 void ShadeCoveredRow(LineRun& run, int32_t first, int32_t last, CoverageAt coverage, int32_t fullFirst = 0,
                      int32_t fullLast = 0)
 {
-    if (Mode == LineMode::Draw && run.chip->rasterSpanFill)
+    if constexpr (Mode == LineMode::Draw)
     {
-        const GraphicsContext& ctx = run.ctx;
-        const uint32_t rgb = (((ctx.colorRgb >> kRedShift) & kChannelMax) << 24) |
-                             (((ctx.colorRgb >> kGreenShift) & kChannelMax) << 16) | ((ctx.colorRgb & kChannelMax) << 8);
-        fullFirst = std::max(fullFirst, first);
-        fullLast = std::min(fullLast, last);
-        int32_t start = first;
-        uint32_t count = 0;
-        for (int32_t x = first; x < last; ++x)
+        if (run.chip->rasterSpanFill)
         {
-            if (x == fullFirst && fullFirst < fullLast)
+            const GraphicsContext& ctx = run.ctx;
+            const uint32_t rgb = (((ctx.colorRgb >> kRedShift) & kChannelMax) << 24) |
+                                 (((ctx.colorRgb >> kGreenShift) & kChannelMax) << 16) | ((ctx.colorRgb & kChannelMax) << 8);
+            fullFirst = std::max(fullFirst, first);
+            fullLast = std::min(fullLast, last);
+            int32_t start = first;
+            uint32_t count = 0;
+            for (int32_t x = first; x < last; ++x)
             {
-                const uint32_t texel = rgb | Multiply(ctx.colorA, kChannelMax);
-                const uint32_t n = static_cast<uint32_t>(fullLast - fullFirst);
-                std::fill_n(run.texels + count, n, texel);
-                count += n;
-                x = fullLast - 1;
-                continue;
+                if (x == fullFirst && fullFirst < fullLast)
+                {
+                    const uint32_t texel = rgb | Multiply(ctx.colorA, kChannelMax);
+                    const uint32_t n = static_cast<uint32_t>(fullLast - fullFirst);
+                    std::fill_n(run.texels + count, n, texel);
+                    count += n;
+                    x = fullLast - 1;
+                    continue;
+                }
+                const uint32_t c = coverage(x);
+                if (c == 0)
+                {
+                    if (count != 0)
+                        BlendSpan(run, start, run.texels, count);
+                    count = 0;
+                    start = x + 1;
+                    continue;
+                }
+                run.texels[count++] = rgb | Multiply(ctx.colorA, c);
             }
-            const uint32_t c = coverage(x);
-            if (c == 0)
-            {
-                if (count != 0)
-                    BlendSpan(run, start, run.texels, count);
-                count = 0;
-                start = x + 1;
-                continue;
-            }
-            run.texels[count++] = rgb | Multiply(ctx.colorA, c);
+            if (count != 0)
+                BlendSpan(run, start, run.texels, count);
+            return;
         }
-        if (count != 0)
-            BlendSpan(run, start, run.texels, count);
     }
-    else
-    {
-        for (int32_t x = first; x < last; ++x)
-            ShadeCovered<Mode>(run, x, coverage(x));
-    }
+    for (int32_t x = first; x < last; ++x)
+        ShadeCovered<Mode>(run, x, coverage(x));
 }
 
 void CountFill(LineRun& run, int32_t first, int32_t last)
