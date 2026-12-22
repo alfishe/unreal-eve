@@ -113,6 +113,9 @@ The FT812 as the FT81x datasheet and programming guide describe it, and as the c
 | A parameter or `CMD_MEMWRITE` data word that comes late, with firmware timing | seen at the next look of a wait loop like the idle one; the first `CMD_TRACK` clears the tracker table before it reads its parameters (observed) |
 | `CMD_DLSTART` waiting for a swap, with firmware timing | looks 44 clocks after its start, then every 29 and the hook; goes on 43 clocks after the look that sees the swap done. `CMD_SWAP` writes `REG_DLSWAP` 8 clocks before its end (observed) |
 | `CMD_SNAPSHOT2` with the scan running, with firmware timing | waits on the scan for 46 clocks before it reads its parameters and restores `REG_PCLK` / `REG_VCYCLE` in 10 more at its end (observed) |
+| `CMD_INTERRUPT` timer with firmware timing | `INT_CMDFLAG` comes when a loop's look at `REG_CLOCK` sees the timer due: the idle loop's some clocks after its look at `REG_CMD_WRITE`, the wait loops' each round (observed) |
+| Faults with firmware timing | at the firmware's clock: a command whose first display list word cannot be stored faults at that store, before the parameters it reads after it; a list word stored later faults 55 clocks into it; `CMD_LOADIMAGE` of a file neither PNG nor JPEG faults 78 clocks after its first word (observed) |
+| List stores before a wait for a parameter, with firmware timing | the words a command stores before its next parameter comes take their clocks before the wait, 14 a word with `REG_CMD_DL` at 0x1000 and up (observed) |
 
 ### Audio
 
