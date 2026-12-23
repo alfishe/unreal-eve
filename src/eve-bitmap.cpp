@@ -406,22 +406,34 @@ bool PaletteInRamG(uint32_t source, uint8_t format)
     return static_cast<uint64_t>(source) + kPalette16Bytes * kPaletteEntries <= kRamGSize;
 }
 
+// A kept palette still holds when RAM_G was not written since its decode, or not its bytes:
+// its mark then moves to the present
+bool PaletteHolds(const EveChip& chip, PaletteCache& c, uint32_t source, uint8_t format)
+{
+    if (!c.valid || c.source != source || c.format != format)
+        return false;
+    if (c.ramGWrites == chip.ramGWrites)
+        return true;
+    const uint64_t bytes = format == kFormatPaletted8 ? kPalette32Bytes * (kPaletteEntries - 1) + 1
+                                                      : kPalette16Bytes * kPaletteEntries;
+    if (!PagesUnchanged(chip, source, static_cast<uint64_t>(source) + bytes, c.ramGWrites))
+        return false;
+    c.ramGWrites = chip.ramGWrites;
+    return true;
+}
+
 const uint32_t* LinePalette(LineRun& run, uint8_t format)
 {
     EveChip& chip = *run.chip;
     const uint32_t source = run.ctx.paletteSource;
-    {
-        const PaletteCache& c = run.palettes[run.paletteHit];
-        if (c.valid && c.source == source && c.format == format && c.ramGWrites == chip.ramGWrites)
-            return c.entry;
-    }
+    if (PaletteHolds(chip, run.palettes[run.paletteHit], source, format))
+        return run.palettes[run.paletteHit].entry;
     for (uint32_t k = 0; k < kPaletteCacheEntries; ++k)
     {
-        const PaletteCache& c = run.palettes[k];
-        if (c.valid && c.source == source && c.format == format && c.ramGWrites == chip.ramGWrites)
+        if (PaletteHolds(chip, run.palettes[k], source, format))
         {
             run.paletteHit = k;
-            return c.entry;
+            return run.palettes[k].entry;
         }
     }
     run.paletteHit = *run.paletteNext;
