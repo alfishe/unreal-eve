@@ -156,7 +156,13 @@ By default everything happens inside the host's calls, on the host's thread. Two
 - `EveSetDrawThreads(chip, n)` spreads a frame's lines over `n` threads (the calling one included, up to 64). For heavy scenes on a machine with spare cores.
 - `EveSetAsyncDrawing(chip, 1, onFrame, user)` starts a renderer thread. The chip keeps its timing, coprocessor and registers on the host's thread and only queues what it would draw, with a copy of the inputs of that moment; the renderer draws into the frame buffer, at most two frames behind. `onFrame` (may be NULL) is called on the renderer thread when a frame is complete in the buffer. `EveFramesBarrier` waits until every queued frame is drawn; `EveFramesBarrierTo` waits for the frames queued up to an earlier point, so a host can present one frame late instead of waiting every frame. The calls that read the drawing (`EveSaveState`, `EveGetLineCost`, `EveGetFrameMetrics`, `EveProbePixel`, a read of `REG_TAG`) wait for the renderer by themselves. While the panel is pressed, the catch-up that hands the renderer the touch's line also waits for it, so the touch's tag and `INT_TAG` come at the same moment as on one thread. Turn it off before `EveDestroy` if `onFrame` uses the host's objects.
 
-Both can be combined: the renderer then draws with `n` threads. `EveGetHostDrawStats` reports how long the drawing took on the host, per frame and per line: wall time and CPU time, never saved, different from run to run.
+Both can be combined: the renderer then draws with `n` threads.
+
+**Frames left undrawn.** `EveSetFrameDrop(chip, mode)` lets a host skip drawing the frames it will not show. A frame left undrawn keeps the frame buffer as the last drawn frame left it; everything else the drawing does still happens - the bitmap handles move on, `REG_TAG` and the touch's tag are looked up (their lines are drawn without being put out) - so the chip behaves the same, and the frames that are drawn are exactly those of a chip drawing every frame. Its line costs and frame metrics read `valid = 0`, and `onFrame` gets `drawn = 0`.
+
+- `EVE_DRAW_REQUESTED`: only a frame starting after `EveRequestFrame(chip)` is drawn (one request, one frame) - for a host that knows which frames it presents.
+- `EVE_DROP_WHEN_BEHIND`: with `EveSetAsyncDrawing` on, a frame that starts while the renderer still has two drawn frames to finish is not drawn, and does not make the host wait. A host running faster than the renderer draws (turbo, fast forward) keeps its speed and shows the frames the renderer manages.
+- `EVE_DRAW_EVERY_FRAME` (the default) draws them all. `EveGetHostDrawStats` reports how long the drawing took on the host, per frame and per line: wall time and CPU time, never saved, different from run to run.
 
 ## 6. Interrupts, touch and sound
 

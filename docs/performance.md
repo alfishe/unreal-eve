@@ -57,6 +57,7 @@ What stays costly is what the chip itself finds costly: full-screen blending in 
 ## Using less
 
 - `EveSetOutput(..., drawing = 0)` keeps all timing and draws nothing: a host that is not showing the chip's picture at the moment (another video mode, fast-forward, a headless test) pays almost only for the coprocessor and the timing.
+- `EveSetFrameDrop` leaves the frames the host does not show undrawn, on request or while the renderer is behind ([usage.md](usage.md#drawing-on-other-threads)). It saves the drawing of frames whose picture changed: with every fourth frame drawn, the game captures used for the figures above took 44-46 % fewer cycles in total (Zuma, R-Type), and 11 % for one that changes its picture rarely, since unchanged lines cost little anyway.
 - Let the chip run in large steps. `EveAdvance` is cheap to call often, but a host that advances clock by clock spends its time in the calls; advance to the CPU's present before each bus access and to `EveClocksToNextEvent` while waiting ([usage.md §4](usage.md#4-time)).
 - Move the drawing off the emulation thread when cores are free: `EveSetAsyncDrawing` draws on a renderer thread while the host goes on, `EveSetDrawThreads` splits a frame's lines between threads. The figures above are for one thread; the picture is the same either way ([usage.md](usage.md#drawing-on-other-threads)).
 - Do not touch the frame buffer: a host that clears or draws into it forces nothing to be redrawn but sees a mixed picture, and a new buffer each frame defeats the kept lines.
