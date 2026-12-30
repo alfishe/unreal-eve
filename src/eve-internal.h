@@ -12,6 +12,7 @@
 #include "eve-video-timing.h"
 #include "eve-png-timing.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -251,13 +252,15 @@ struct BitmapHandle
     uint8_t heightHigh;        // BITMAP_SIZE_H, 2 bits
 };
 
+constexpr uint32_t kTransformCoefficients = 6; // BITMAP_TRANSFORM_A...F
+
 // The graphics context (programming guide, graphics context table).
 struct GraphicsContext
 {
     uint32_t clearColorRgb;    // 0xRRGGBB
     uint32_t colorRgb;
     uint32_t paletteSource;
-    int32_t transform[6];      // A, B, D, E: 8.8; C, F: 15.8
+    int32_t transform[kTransformCoefficients]; // A, B, D, E: 8.8; C, F: 15.8
     int32_t translateX, translateY; // 1/16 pixel
     uint16_t pointSize;        // radius, 1/16 pixel
     uint16_t lineWidth;        // 1/16 pixel
@@ -618,6 +621,31 @@ constexpr size_t kStateSizeWithoutCalibrateClock = offsetof(ControlState, calibr
 constexpr uint32_t kStateVersionWithoutPointers = 16;
 constexpr size_t kStateSizeWithoutPointers = offsetof(ControlState, pointers);
 
+// EveSetRamGAccessTracking: per frame, the RAM_G blocks the drawing read and the host and the coprocessor wrote.
+// The reads are those of the drawing chip (the renderer's shadow with drawing on its thread), ORed by every line
+// worker; the writes are the chip's own. Each set is copied at the frame's end and started again
+constexpr uint32_t kRamGAccessBlockShift = 8;
+constexpr uint32_t kRamGAccessBlocks = kRamGSize >> kRamGAccessBlockShift;
+constexpr uint32_t kRamGAccessWords = kRamGAccessBlocks / 64;
+static_assert(kRamGAccessBlocks == EVE_RAMG_BLOCKS && (1u << kRamGAccessBlockShift) == EVE_RAMG_BLOCK_BYTES,
+              "the public block map");
+struct RamGAccess
+{
+    std::atomic<uint64_t> reads[kRamGAccessWords] = {};
+    uint64_t hostWrites[kRamGAccessWords] = {};
+    uint64_t coproWrites[kRamGAccessWords] = {};
+    // The last completed frame
+    uint64_t lastReads[kRamGAccessWords] = {};
+    uint64_t lastReadsFrame = 0;   // completed frames when it was folded; 0: none yet
+    bool lastDrawn = false;
+    uint64_t lastHostWrites[kRamGAccessWords] = {};
+    uint64_t lastCoproWrites[kRamGAccessWords] = {};
+    uint64_t lastWritesFrame = 0;
+    uint64_t enabledAt = 0;        // completed frames when tracking was turned on: the next frame is partial
+};
+// Marks RAM_G [start, end) read (addresses past RAM_G are ROM: not counted)
+void MarkRamGReads(std::atomic<uint64_t>* reads, uint64_t start, uint64_t end);
+
 struct PaletteCache
 {
     bool valid;
@@ -739,6 +767,16 @@ struct EveChip
     uint32_t pinInputs;
     uint64_t pinChanges;
 
+    // The swap observer (host configuration, not saved): EveSetSwapObserver. swapSource: who wrote REG_DLSWAP for
+    // the swap pending (its applied event tells it); swapToldLater: CMD_SWAP with firmware timing, whose request
+    // FirmwareSwapRequested tells at its write's firmware clock.
+    EveSwapCallback swapObserver;
+    void* swapObserverUser;
+    EveRamGWriteCallback ramGWriteObserver; // EveSetRamGWriteObserver (host configuration, not saved)
+    void* ramGWriteObserverUser;
+    uint8_t swapSource;
+    bool swapToldLater;
+
     // Firmware timing (host configuration, not saved): EveSetCoprocessorTiming.
     bool firmwareTiming;
     uint64_t charge;      // firmware clocks of the step being applied
@@ -832,6 +870,7 @@ struct EveChip
     std::unique_ptr<uint64_t[]> ramGPageChanges;
     std::unique_ptr<uint64_t[]> ramGBlockChanges;
     bool lineKeepEnabled = true;           // false: every line is drawn (the reference path)
+    std::unique_ptr<EveLib::RamGAccess> ramGAccess; // EveSetRamGAccessTracking on: every line is drawn
     uint64_t drawRegChanges = 0;
     uint64_t outputVersion = 1;
     // Lines drawn by worker threads (EveSetDrawThreads): lines that replay one recorded walk whose start and end
@@ -909,6 +948,9 @@ bool InitRegions(EveChip& chip);              // false: out of memory
 void ClearRegions(EveChip& chip);
 // Host or coprocessor byte write with every side effect.
 void BusWrite(EveChip& chip, uint32_t address, uint8_t value);
+// BusWrite for a run of coprocessor stores in one step (no time passes between them): the drawing catches up once
+// before the first RAM_G store and again after any other store (`caughtUp` carries it), not before every byte
+void BusWriteInStep(EveChip& chip, uint32_t address, uint8_t value, bool& caughtUp);
 // Host or coprocessor byte read. sideEffects = false for inspection (no clear-on-read).
 uint8_t BusRead(EveChip& chip, uint32_t address);
 uint8_t BusPeek(const EveChip& chip, uint32_t address);
@@ -920,6 +962,10 @@ const uint8_t* ActiveDl(const EveChip& chip);
 Region& PendingDlRegion(EveChip& chip);
 // A RAM_G byte (address < kRamGSize) as a host write stores it, the lines due drawn before (CatchUp) by the caller
 void StoreRamG(EveChip& chip, uint32_t address, uint8_t value);
+// EveSetRamGAccessTracking: the frame's writes (at the frame event) and reads (when its drawing is folded) become
+// the last frame's
+void FoldRamGWrites(EveChip& chip);
+void FoldRamGReads(EveChip& chip, bool drawn);
 Region& ActiveDlRegion(EveChip& chip);
 uint8_t RomByte(const EveChip& chip, uint32_t address);
 
@@ -972,6 +1018,8 @@ void RaiseInterrupt(EveChip& chip, uint32_t bits);
 bool IntAsserted(const EveChip& chip);
 void RequestSwap(EveChip& chip, uint32_t mode);
 void ApplySwap(EveChip& chip);
+// The swap observer's event (nothing without an observer): EVE_SWAP_REQUESTED or EVE_SWAP_APPLIED at `clock`
+void TellSwap(EveChip& chip, uint8_t kind, uint32_t mode, bool changed, bool unscanned, uint64_t clock);
 void TimingChanged(EveChip& chip);
 void GetTiming(const EveChip& chip, EveTiming& out);
 
@@ -1043,6 +1091,9 @@ void DrawLinesTo(EveChip& chip, uint32_t due, bool draw);
 void FrameStart(EveChip& chip);               // new frame: nothing drawn yet
 void DisplayListSwapped(EveChip& chip, bool changed); // a new active list (changed: other words)
 const uint8_t* DrawSnapshotLine(EveChip& chip, uint32_t line, uint32_t& width); // RGBA, probe buffers
+uint32_t WalkDisplayList(const EveChip& chip, bool active, EveDlStepCallback onStep, void* user); // read-only
+uint32_t WalkDisplayListWords(const EveChip& chip, const uint32_t* words, size_t count, uint32_t macro0,
+                              uint32_t macro1, EveDlStepCallback onStep, void* user);
 // REG_RENDERMODE 1 and REG_SNAPSHOT 1: line REG_SNAPY in REG_SNAPFORMAT into RAM_SCREENSHOT,
 // REG_SNAPSHOT back to 0 (eve-copro-mem.cpp).
 void HostSnapshot(EveChip& chip);

@@ -1,6 +1,7 @@
 // unreal-eve - regions, the single write path, dirty marking.
 #include "eve-internal.h"
 
+#include <algorithm>
 #include <new>
 
 namespace EveLib
@@ -177,8 +178,57 @@ uint8_t RomByte(const EveChip& chip, uint32_t address)
     return 0;
 }
 
+void MarkRamGReads(std::atomic<uint64_t>* reads, uint64_t start, uint64_t end)
+{
+    constexpr uint32_t kWordBits = 64;
+    if (end > kRamGSize)
+        end = kRamGSize;
+    if (start >= end)
+        return;
+    const uint64_t first = start >> kRamGAccessBlockShift, last = (end - 1) >> kRamGAccessBlockShift;
+    for (uint64_t word = first / kWordBits; word <= last / kWordBits; ++word)
+    {
+        const uint64_t lo = std::max(first, word * kWordBits) - word * kWordBits;
+        const uint64_t hi = std::min(last, word * kWordBits + kWordBits - 1) - word * kWordBits;
+        const uint64_t bits = (hi == kWordBits - 1 ? ~0ull : ((1ull << (hi + 1)) - 1)) & ~((1ull << lo) - 1);
+        // Line workers mark at once; a block already marked is not written again
+        if ((reads[word].load(std::memory_order_relaxed) & bits) != bits)
+            reads[word].fetch_or(bits, std::memory_order_relaxed);
+    }
+}
+
+void FoldRamGWrites(EveChip& chip)
+{
+    RamGAccess& r = *chip.ramGAccess;
+    std::memcpy(r.lastHostWrites, r.hostWrites, sizeof(r.hostWrites));
+    std::memcpy(r.lastCoproWrites, r.coproWrites, sizeof(r.coproWrites));
+    std::memset(r.hostWrites, 0, sizeof(r.hostWrites));
+    std::memset(r.coproWrites, 0, sizeof(r.coproWrites));
+    r.lastWritesFrame = chip.state.scan.completedFrames;
+}
+
+void FoldRamGReads(EveChip& chip, bool drawn)
+{
+    RamGAccess& r = *chip.ramGAccess;
+    for (uint32_t i = 0; i < kRamGAccessWords; ++i)
+        r.lastReads[i] = r.reads[i].exchange(0, std::memory_order_relaxed);
+    r.lastDrawn = drawn;
+    r.lastReadsFrame = chip.state.scan.completedFrames;
+}
+
 void StoreRamG(EveChip& chip, uint32_t address, uint8_t value)
 {
+    if (chip.ramGWriteObserver)
+        chip.ramGWriteObserver(chip.ramGWriteObserverUser, address,
+                               static_cast<uint8_t>(chip.coproBusy ? EVE_RAMG_WRITE_COPROCESSOR : EVE_RAMG_WRITE_HOST),
+                               chip.state.totalClocks);
+    if (chip.ramGAccess)
+    {
+        constexpr uint32_t kWordShift = 6, kBitMask = 63;
+        uint64_t* writes = chip.coproBusy ? chip.ramGAccess->coproWrites : chip.ramGAccess->hostWrites;
+        const uint32_t block = address >> kRamGAccessBlockShift;
+        writes[block >> kWordShift] |= 1ull << (block & kBitMask);
+    }
     Region& region = chip.regions[RegionRamG];
     if (region.base[address] != value)
     {
@@ -233,6 +283,21 @@ void BusWrite(EveChip& chip, uint32_t address, uint8_t value)
         return;
     }
     // ROM and reserved addresses: writes are ignored.
+}
+
+void BusWriteInStep(EveChip& chip, uint32_t address, uint8_t value, bool& caughtUp)
+{
+    address &= kAddressMask;
+    if (address < kRamGSize)
+    {
+        if (chip.drawing && !caughtUp)
+            CatchUp(chip);
+        caughtUp = true;
+        StoreRamG(chip, address, value);
+        return;
+    }
+    caughtUp = false; // a register or list store may change what the scan draws next
+    BusWrite(chip, address, value);
 }
 
 uint8_t BusPeek(const EveChip& chip, uint32_t address)

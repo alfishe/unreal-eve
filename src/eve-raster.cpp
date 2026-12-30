@@ -7,9 +7,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
-#include <initializer_list>
-#include <utility>
 
 namespace EveLib
 {
@@ -17,9 +16,9 @@ namespace EveLib
 namespace
 {
 
-// Reach of a shape beyond its radius, 1/16 pixel: the table's reach plus a margin for the
-// rounded-down foot of SegmentDistance (the table decides the alpha).
-constexpr double kSpanMargin = 2;
+// Reach of a point or a rectangle beyond its radius, 1/16 pixel: the table's reach and a margin (the table decides the
+// alpha; lines find their pixels with LineRowPixels).
+constexpr double kSpanMargin = 3;
 constexpr double kHalfRamp = kAntialiasReach + kSpanMargin;
 constexpr uint32_t kRedShift = 16, kGreenShift = 8;
 
@@ -310,68 +309,6 @@ uint32_t SegmentDistance(const SegmentUnit& u, int32_t px, int32_t py)
     return distance2 > 0 ? IntSqrt(static_cast<uint64_t>(distance2)) : 0;
 }
 
-// The x interval of a horizontal line y inside a capsule (segment ab, radius r).
-bool CapsuleInterval(double y, double ax, double ay, double bx, double by, double r, double& left, double& right)
-{
-    bool any = false;
-    left = 0;
-    right = 0;
-    auto include = [&](double l, double rr) {
-        if (!any)
-        {
-            left = l;
-            right = rr;
-            any = true;
-        }
-        else
-        {
-            left = l < left ? l : left;
-            right = rr > right ? rr : right;
-        }
-    };
-    // The two end discs.
-    for (const double* end : {&ax, &bx})
-    {
-        const double cy = end == &ax ? ay : by;
-        const double dy = y - cy;
-        if (std::fabs(dy) <= r)
-        {
-            const double half = std::sqrt(r * r - dy * dy);
-            include(*end - half, *end + half);
-        }
-    }
-    // The body: |n . (p - a)| <= r and 0 <= u . (p - a) <= length.
-    const double dx = bx - ax;
-    const double dy = by - ay;
-    const double length = std::sqrt(dx * dx + dy * dy);
-    if (length > 0)
-    {
-        const double ux = dx / length, uy = dy / length; // along
-        const double nx = -uy, ny = ux;                  // across
-        double lo = -INFINITY, hi = INFINITY;
-        auto clampTo = [&](double coef, double constant, double low, double high) {
-            // low <= coef * x + constant <= high
-            if (coef == 0)
-            {
-                if (constant < low || constant > high)
-                    lo = INFINITY;
-                return;
-            }
-            double a = (low - constant) / coef;
-            double b = (high - constant) / coef;
-            if (a > b)
-                std::swap(a, b);
-            lo = a > lo ? a : lo;
-            hi = b < hi ? b : hi;
-        };
-        clampTo(nx, ny * (y - ay) - nx * ax, -r, r);
-        clampTo(ux, uy * (y - ay) - ux * ax, 0, length);
-        if (lo <= hi)
-            include(lo, hi);
-    }
-    return any;
-}
-
 } // namespace
 
 int64_t ShapeReach(uint32_t radius)
@@ -417,23 +354,286 @@ void DrawPoint(LineRun& run, const Vertex& v)
         fullFirst, fullLast);
 }
 
+namespace
+{
+
+// --- The pixels a line visits on a row ------------------------------------------------------------------------------
+// In the line unit's coordinates: a pixel's sample at 16 * x, so the vertices move by -kPixelCenter. Two bands of the
+// segment, each the body |cross| <= radius * |ab| within the segment's slab, else its end discs: the outer band holds the
+// pixels drawn with SegmentDistance's alpha, the inner band those filled at full alpha without it. Both radii take
+// 1/4096 of |ab| more or less, the unit's error growing with the length: on a long segment SegmentDistance's wrapped
+// products would put pixels inside the band at any distance, and the inner band hides them.
+constexpr int32_t kNoReach = INT32_MIN;            // a width whose alpha is never non-zero (or never full)
+constexpr uint32_t kReachWidths = 64;               // widths 0 ... 63; wider ones take the alpha of 63 moved by the width
+constexpr uint32_t kReachProbe = 32;                // distances width + 0 ... width + 32 tried
+constexpr uint32_t kLengthErrorShift = 12;          // the radii's allowance: |ab| / 4096
+constexpr int64_t kOuterMargin = 3;                 // the outer band's margin past the allowance
+constexpr int64_t kInnerMargin = 1;                 // the inner band's, short of it
+constexpr int64_t kRowReach = 16;                   // rows beyond width + 16 of the segment's ends are not visited
+constexpr uint32_t kLengthShiftMost = 14;           // |ab|^2 shifted by up to 2 * 14 bits for its square root
+constexpr uint32_t kLengthShiftRoom = 62;           // ... keeping it below 2^62
+
+// For width w: the farthest distance - w at which the alpha is not 0 (outer), the end - w of the run of full alpha
+// from distance 0 (inner); kNoReach if none.
+struct LineReaches
+{
+    int32_t outer[kReachWidths];
+    int32_t inner[kReachWidths];
+    LineReaches() : outer(), inner()
+    {
+        for (uint32_t w = 0; w < kReachWidths; ++w)
+        {
+            outer[w] = inner[w] = kNoReach;
+            bool full = true;
+            for (uint32_t d = 0; d <= w + kReachProbe; ++d)
+            {
+                const uint32_t alpha = Coverage(w, d);
+                if (alpha != 0)
+                    outer[w] = static_cast<int32_t>(d) - static_cast<int32_t>(w);
+                if (full && alpha == kChannelMax)
+                    inner[w] = static_cast<int32_t>(d) - static_cast<int32_t>(w);
+                else
+                    full = false;
+            }
+        }
+    }
+};
+
+const LineReaches& Reaches()
+{
+    static const LineReaches reaches;
+    return reaches;
+}
+
+int64_t FloorDivide(int64_t n, int64_t d) // d > 0
+{
+    return n >= 0 ? n / d : -((d - n - 1) / d);
+}
+
+int64_t CeilDivide(int64_t n, int64_t d) // d > 0
+{
+    return n > 0 ? (n + d - 1) / d : -((-n) / d);
+}
+
+// x extent (1/16 pixel) of the discs of `radius` round the segment's ends on the row
+struct RowExtent
+{
+    bool any = false;
+    int64_t left = 0, right = 0;
+    void Disc(int64_t cx, int64_t cy, int64_t row, int64_t radius)
+    {
+        const int64_t rise = row - cy;
+        const int64_t half2 = radius * radius - rise * rise;
+        if (half2 < 0)
+            return;
+        const int64_t half = IntSqrt(static_cast<uint64_t>(half2));
+        left = any ? std::min(left, cx - half) : cx - half;
+        right = any ? std::max(right, cx + half) : cx + half;
+        any = true;
+    }
+};
+
+// The segment as the row's bands see it: its upper end first
+struct LineBands
+{
+    int64_t topX, topY, bottomX, bottomY, dx, dy, rel;
+    uint64_t length2;
+    uint32_t shift;          // the square root's scale: |ab| * 2^shift
+    int64_t rootDown, rootUp; // floor and ceil of |ab| * 2^shift
+
+    // The ends' discs of `radius` on the row
+    RowExtent Discs(int64_t radius) const
+    {
+        RowExtent discs;
+        discs.Disc(topX, topY, topY + rel, radius);
+        if (length2 != 0)
+            discs.Disc(bottomX, bottomY, topY + rel, radius);
+        return discs;
+    }
+
+    // Whether the body's edge at `band` (radius * |ab|) across lies within the segment's slab, on the left (-1) or right
+    bool InSlab(int64_t band, int64_t side) const
+    {
+        const int64_t along = rel * static_cast<int64_t>(length2) + side * dx * band;
+        return along >= 0 && along <= dy * static_cast<int64_t>(length2);
+    }
+};
+
+// Pixels [first, last) of the row the line visits; [fullFirst, fullLast) of them at full alpha. False: none.
+bool LineRowPixels(const LineRun& run, const Vertex& a, const Vertex& b, int32_t& first, int32_t& last, int32_t& fullFirst,
+                   int32_t& fullLast)
+{
+    const int64_t width = run.ctx.lineWidth;
+    const int64_t row = static_cast<int64_t>(run.y) << kSubpixelShift;
+    const int64_t ax = a.x - static_cast<int64_t>(kPixelCenter), ay = a.y - static_cast<int64_t>(kPixelCenter);
+    const int64_t bx = b.x - static_cast<int64_t>(kPixelCenter), by = b.y - static_cast<int64_t>(kPixelCenter);
+    if (row < std::min(ay, by) - width - kRowReach || row >= std::max(ay, by) + width + kRowReach)
+        return false;
+    int32_t left = INT32_MIN / 2, right = INT32_MAX / 2;
+    if (!ScissorSpan(run, left, right))
+        return false;
+    const uint32_t table = static_cast<uint32_t>(std::min<int64_t>(width, kReachWidths - 1));
+    const int32_t outerReach = Reaches().outer[table], innerReach = Reaches().inner[table];
+    if (outerReach == kNoReach || width + outerReach < 0)
+        return false;
+
+    LineBands s{};
+    const bool bFirst = by < ay;
+    s.topX = bFirst ? bx : ax;
+    s.topY = bFirst ? by : ay;
+    s.bottomX = bFirst ? ax : bx;
+    s.bottomY = bFirst ? ay : by;
+    s.dx = s.bottomX - s.topX;
+    s.dy = s.bottomY - s.topY;
+    s.rel = row - s.topY;
+    s.length2 = static_cast<uint64_t>(s.dx * s.dx + s.dy * s.dy);
+    uint32_t bits = 0;
+    while (bits < kLengthShiftRoom + 1 && (s.length2 >> bits) != 0)
+        ++bits;
+    s.shift = std::min(kLengthShiftMost, (kLengthShiftRoom - bits) / 2);
+    const uint64_t scaled = s.length2 << (2 * s.shift);
+    s.rootDown = IntSqrt(scaled);
+    s.rootUp = s.rootDown + (static_cast<uint64_t>(s.rootDown) * static_cast<uint64_t>(s.rootDown) < scaled ? 1 : 0);
+    const int64_t unit = int64_t{1} << s.shift;
+    const int64_t allowance = ((s.rootUp + unit - 1) >> s.shift) >> kLengthErrorShift;
+
+    // The outer band
+    const int64_t outer = width + outerReach + allowance + kOuterMargin;
+    int64_t outerLeft = s.bottomX, outerRight = s.bottomX;
+    bool leftInSlab = false, rightInSlab = false;
+    int64_t leftOff = 0, rightOff = 0; // the body's edges where only one of them is within the slab
+    if (s.dy != 0)
+    {
+        const int64_t band = (outer * s.rootUp + unit - 1) >> s.shift;
+        const int64_t across = s.dx * s.rel;
+        if (s.InSlab(band, -1))
+        {
+            leftInSlab = true;
+            outerLeft = s.topX + FloorDivide(across - band, s.dy);
+        }
+        if (s.InSlab(band, 1))
+        {
+            rightInSlab = true;
+            outerRight = s.topX + CeilDivide(across + band, s.dy);
+        }
+        if (leftInSlab != rightInSlab)
+        {
+            leftOff = s.topX + FloorDivide(across - band, s.dy);
+            rightOff = s.topX + CeilDivide(across + band, s.dy);
+        }
+    }
+    if (!leftInSlab || !rightInSlab)
+    {
+        const RowExtent discs = s.Discs(outer);
+        bool haveLeft = leftInSlab;
+        bool rightDone = false;
+        if (!leftInSlab)
+        {
+            if (!discs.any)
+            {
+                if (!rightInSlab || s.dy == 0)
+                    return false;
+                outerLeft = leftOff;
+                rightDone = true;
+            }
+            else
+            {
+                outerLeft = discs.left;
+                haveLeft = true;
+            }
+        }
+        if (!rightDone && !rightInSlab)
+        {
+            if (discs.any)
+                outerRight = discs.right;
+            else if (!haveLeft || s.dy == 0)
+                return false;
+            else
+                outerRight = rightOff;
+        }
+    }
+    if (outerLeft > outerRight)
+        return false;
+    const int64_t subpixelLast = static_cast<int64_t>(kSubpixel) - 1;
+    const int32_t outerFirst = static_cast<int32_t>(std::max<int64_t>(left, (outerLeft + subpixelLast) >> kSubpixelShift));
+    const int32_t outerLast = static_cast<int32_t>(std::min<int64_t>(right - 1, outerRight >> kSubpixelShift));
+
+    // The inner band
+    int32_t innerFirst = 1, innerLast = 0; // none
+    const int64_t inner = innerReach == kNoReach ? -1 : width + innerReach - allowance - kInnerMargin;
+    if (innerReach != kNoReach && width + innerReach >= 0 && inner >= 0)
+    {
+        bool leftFound = false, rightFound = false;
+        int64_t innerLeft = 0, innerRight = 0;
+        if (s.dy != 0)
+        {
+            const int64_t band = (s.rootDown * inner) >> s.shift;
+            const int64_t across = s.dx * s.rel;
+            if (s.InSlab(band, -1))
+            {
+                leftFound = true;
+                innerLeft = s.topX - FloorDivide(band - across, s.dy);
+            }
+            if (s.InSlab(band, 1))
+            {
+                rightFound = true;
+                innerRight = s.topX + FloorDivide(band + across, s.dy);
+            }
+        }
+        if (!leftFound || !rightFound)
+        {
+            const RowExtent discs = s.Discs(inner);
+            if (!leftFound && discs.any)
+            {
+                innerLeft = discs.left;
+                leftFound = true;
+            }
+            if (!rightFound && discs.any)
+            {
+                innerRight = discs.right;
+                rightFound = true;
+            }
+        }
+        if (leftFound && rightFound && innerLeft <= innerRight)
+        {
+            innerFirst = static_cast<int32_t>(std::max<int64_t>(left, (innerLeft + subpixelLast) >> kSubpixelShift));
+            innerLast = static_cast<int32_t>(std::min<int64_t>(right - 1, innerRight >> kSubpixelShift));
+        }
+    }
+    if (outerFirst > outerLast)
+        return false;
+    fullFirst = std::max(innerFirst, outerFirst);
+    int32_t fullEnd = std::min(innerLast, outerLast); // inclusive
+    if (fullFirst > fullEnd)
+    {
+        fullFirst = outerLast + 1;
+        fullEnd = outerLast;
+    }
+    first = outerFirst;
+    last = outerLast + 1;
+    fullLast = fullEnd + 1;
+    return true;
+}
+
+} // namespace
+
 template <LineMode Mode>
 void DrawLine(LineRun& run, const Vertex& a, const Vertex& b)
 {
-    const double r = run.ctx.lineWidth;
-    const double y = PixelCenter(static_cast<int32_t>(run.y));
-    double left = 0, right = 0;
-    if (!CapsuleInterval(y, a.x, a.y, b.x, b.y, r + kHalfRamp, left, right))
-        return;
-    int32_t first = 0, last = 0;
-    if (!PixelRange(run, left, right, first, last))
+    int32_t first = 0, last = 0, fullFirst = 0, fullLast = 0;
+    if (!LineRowPixels(run, a, b, first, last, fullFirst, fullLast))
         return;
     CountFill(run, first, last);
-    const int32_t iy = static_cast<int32_t>(y);
+    const int32_t iy = static_cast<int32_t>(PixelCenter(static_cast<int32_t>(run.y)));
     const SegmentUnit unit = MakeSegmentUnit(a.x, a.y, b.x, b.y);
-    ShadeCoveredRow<Mode>(run, first, last, [&](int32_t x) {
-        return Coverage(run.ctx.lineWidth, SegmentDistance(unit, static_cast<int32_t>(PixelCenter(x)), iy));
-    });
+    ShadeCoveredRow<Mode>(
+        run, first, last,
+        [&](int32_t x) {
+            if (x >= fullFirst && x < fullLast)
+                return kChannelMax;
+            return Coverage(run.ctx.lineWidth, SegmentDistance(unit, static_cast<int32_t>(PixelCenter(x)), iy));
+        },
+        fullFirst, fullLast);
 }
 
 template <LineMode Mode>

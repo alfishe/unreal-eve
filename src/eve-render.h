@@ -131,6 +131,7 @@ constexpr uint32_t kFixedShift = 8;         // transform coefficients: 8 fractio
 constexpr int32_t kFixedOneTransform = 256; // 1.0 in 8.8
 constexpr uint32_t kContextStackDepth = 4;  // SAVE_CONTEXT levels [PG §4.39]
 constexpr uint32_t kCallStackDepth = 4;     // CALL levels [PG §4.19]
+constexpr uint32_t kMacroRegisters = 2;     // REG_MACRO_0 / 1, MACRO(0 / 1)
 constexpr uint32_t kMaxLineWidth = 4096;    // HSIZE is 12 bits
 constexpr uint32_t kBilinearColumns = kMaxLineWidth + 2; // texel columns a BILINEAR fast span may sample
 // BILINEAR scratch: two column rows, four gathered taps per pixel, the x fractions (bytes)
@@ -212,6 +213,8 @@ struct LineRun
     uint32_t commandIndex;
     uint32_t commandWord;
     LinePlan* recording;   // set while a line's walk is recorded (ExecuteLine)
+    std::atomic<uint64_t>* ramGReads; // EveSetRamGAccessTracking: the frame's read blocks (RamGAccess); null: off
+    const uint32_t* macros; // kMacroRegisters words of REG_MACRO_0 / 1 given by the host (EveWalkDisplayListWords); null: the chip's
     // The tag buffer is read for this line: REG_TAG's line (REG_TAG_Y) or a probe. On
     // every other line nothing reads it and nothing in the pixel pipeline tests it, so
     // its writes are skipped (WritesTag)
@@ -220,6 +223,12 @@ struct LineRun
     bool pixelsKept;       // the line's pixels were left in the frame buffer: no output
     bool remembered;       // RememberSteps wrote the line's signature
 };
+
+// Lines left in the frame buffer when unchanged (LineKept): not while RAM_G reads are tracked, every line must read
+inline bool LinesKept(const EveChip& chip)
+{
+    return chip.lineKeepEnabled && !chip.ramGAccess;
+}
 
 inline bool WritesTag(const LineRun& run)
 {
@@ -321,13 +330,18 @@ inline uint32_t HandleHeight(const BitmapHandle& h)
     const uint32_t height = h.heightLow | (static_cast<uint32_t>(h.heightHigh) << kHandleHighBitsShift);
     return height == 0 ? kBitmapSizeFull : height;
 }
+// The layout as BITMAP_LAYOUT(_H) gives it, a 0 the largest the fields hold and one more: a linestride of 0
+// means 4096 bytes, a height of 0 means 2048 rows
+constexpr uint32_t kLayoutStrideFull = 4096, kLayoutHeightFull = 2048;
 inline uint32_t HandleStride(const BitmapHandle& h)
 {
-    return h.strideLow | (static_cast<uint32_t>(h.strideHigh) << kHandleStrideLowBits);
+    const uint32_t stride = h.strideLow | (static_cast<uint32_t>(h.strideHigh) << kHandleStrideLowBits);
+    return stride == 0 ? kLayoutStrideFull : stride;
 }
 inline uint32_t HandleLayoutHeight(const BitmapHandle& h)
 {
-    return h.layoutHeightLow | (static_cast<uint32_t>(h.layoutHeightHigh) << kHandleHighBitsShift);
+    const uint32_t height = h.layoutHeightLow | (static_cast<uint32_t>(h.layoutHeightHigh) << kHandleHighBitsShift);
+    return height == 0 ? kLayoutHeightFull : height;
 }
 
 // --- eve-raster.cpp: points, lines, rectangles, edge strips --------------------------------------

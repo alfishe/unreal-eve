@@ -43,6 +43,8 @@ void FrameEvent(EveChip& chip)
     TouchFrame(chip);
     AnimationFrame(chip); // the firmware polls REG_FRAMES while it waits
     ++scan.completedFrames;
+    if (chip.ramGAccess)
+        FoldRamGWrites(chip);
     if (chip.asyncDrawing)
         AsyncFrameEnd(chip); // the renderer folds the metrics of the lines it drew
     else
@@ -166,18 +168,42 @@ bool IntAsserted(const EveChip& chip)
            (RegGet(chip, Reg::IntFlags) & RegGet(chip, Reg::IntMask)) != 0;
 }
 
+void TellSwap(EveChip& chip, uint8_t kind, uint32_t mode, bool changed, bool unscanned, uint64_t clock)
+{
+    if (chip.swapObserver == nullptr)
+        return;
+    const ScanState& scan = chip.state.scan;
+    EveSwapEvent event{};
+    event.kind = kind;
+    event.mode = static_cast<uint8_t>(mode);
+    event.source = chip.swapSource;
+    event.changed = changed ? 1 : 0;
+    event.unscanned = unscanned ? 1 : 0;
+    event.line = scan.line;
+    event.clock = clock;
+    event.frame = scan.frames;
+    event.dlVersion = chip.dlVersion;
+    chip.swapObserver(chip.swapObserverUser, &event);
+}
+
 void RequestSwap(EveChip& chip, uint32_t mode)
 {
     chip.state.scan.dlswapPending = static_cast<uint8_t>(mode);
     chip.swapRequestClock = 0; // CMD_SWAP's (FirmwareSwapRequested) is set after this
-    // With no picture being scanned the swap happens at once.
-    if (!ScanRunning(chip))
+    chip.swapSource = static_cast<uint8_t>(chip.coproBusy ? EVE_SWAP_FROM_COPROCESSOR : EVE_SWAP_FROM_HOST);
+    // With no picture being scanned the swap happens at once: told now, before it is applied; a CMD_SWAP with
+    // firmware timing that waits for the scan is told by FirmwareSwapRequested, at its write's clock
+    const bool scanning = ScanRunning(chip);
+    if (!(scanning && chip.swapToldLater))
+        TellSwap(chip, EVE_SWAP_REQUESTED, mode, false, false, chip.state.totalClocks);
+    if (!scanning)
         ApplySwap(chip);
 }
 
 void ApplySwap(EveChip& chip)
 {
     ScanState& scan = chip.state.scan;
+    const uint32_t mode = scan.dlswapPending;
     const bool changed = std::memcmp(ActiveDl(chip), PendingDlRegion(chip).base, kRamDlSize) != 0;
     if (kSwapCopiesList)
     {
@@ -197,6 +223,8 @@ void ApplySwap(EveChip& chip)
     RegSet(chip, Reg::Dlswap, 0);
     RaiseInterrupt(chip, kIntSwap);
     DisplayListSwapped(chip, changed);
+    // before the coprocessor waiting for it goes on: a swap it asks for next is told after this one
+    TellSwap(chip, EVE_SWAP_APPLIED, mode, changed, !ScanRunning(chip), chip.state.totalClocks);
     CoproSwapDone(chip);
 }
 
@@ -271,6 +299,18 @@ void EveGetTiming(const EveChip* chip, EveTiming* out)
 uint64_t EveCompletedFrames(const EveChip* chip)
 {
     return chip->state.scan.completedFrames;
+}
+
+void EveSetSwapObserver(EveChip* chip, EveSwapCallback onSwap, void* user)
+{
+    chip->swapObserver = onSwap;
+    chip->swapObserverUser = onSwap != nullptr ? user : nullptr;
+}
+
+void EveSetRamGWriteObserver(EveChip* chip, EveRamGWriteCallback onWrite, void* user)
+{
+    chip->ramGWriteObserver = onWrite;
+    chip->ramGWriteObserverUser = onWrite != nullptr ? user : nullptr;
 }
 
 } // extern "C"

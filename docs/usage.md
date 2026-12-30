@@ -267,6 +267,14 @@ These calls never change the chip:
 | `EveSetLineBudgetMargin(chip, percent)` | the warning threshold, a percentage below the budget (host setting, not chip state) |
 | `EveProbePixel(chip, x, y, &source)` | which display list command last wrote a pixel, the primitive, bitmap handle and cell, the sampled address, tag and stencil |
 | `EveGetHostDrawStats(chip, &last, &summary, lineNs, max)` | the host's own drawing time (not chip state): the last frame and its worst line, and since `EveResetHostDrawStats` the frame count, total and dearest frame |
+| `EveWalkDisplayList(chip, active, onStep, user)` | the shown or the pending list walked as a line walks it (calls, macros, saved contexts), each word with its state: the vertex position, translate, transform, handle and its bitmap source, layout and size; returns why the walk stopped |
+| `EveWalkDisplayListWords(chip, words, count, macro0, macro1, onStep, user)` | the same walk over a list the host kept (`EveGetDisplayList` words) |
+
+Three observers tell the host what happens, on the thread that advances the chip (never the renderer), in order; a callback may read the chip but must neither write it nor move its time. They are host settings, not saved with the state, kept across `EveReset`; a NULL callback turns one off:
+
+- `EveSetSwapObserver(chip, onSwap, user)`: each display list swap when it is asked for (by the host or the coprocessor; `CMD_SWAP` with firmware timing at its write's clock) and when it is applied (at a line's end, at the frame event, or at once with no picture scanned), and whether the shown words changed.
+- `EveSetRamGWriteObserver(chip, onWrite, user)`: every byte the host or the coprocessor stores into `RAM_G`, with the clock of the store. With `EveWalkDisplayList` a host finds writes into the bitmaps a list shows.
+- `EveSetRamGAccessTracking(chip, 1)` and `EveGetRamGAccess(chip, &access)`: per frame, the 256-byte `RAM_G` blocks the drawing read (the texels, palettes and fonts each line sampled) and those the host and the coprocessor wrote; a block both read and written in one frame is a hazard (the write may land before or after the scan reaches it). While on, every line is drawn (no kept or repeated lines), which costs time.
 
 A line's budget is the clocks the chip has for it (`REG_HCYCLE` × `REG_PCLK`); a display list that needs more than that would tear or drop lines on the hardware, so a debugger can flag it before it is run on a board.
 

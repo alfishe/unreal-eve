@@ -320,6 +320,8 @@ void PrepareRun(EveChip& chip, LineRun& run, uint32_t logicalLine, bool firstLin
     run.decodedSlot = 0;
     run.savedCount = 0;
     run.recording = nullptr;
+    run.macros = nullptr;
+    run.ramGReads = probe || !chip.ramGAccess ? nullptr : chip.ramGAccess->reads;
     run.tagLive = probe || TagLineAt(chip, logicalLine);
     run.keepLine = -1;
     run.pixelsKept = false;
@@ -397,7 +399,7 @@ bool LineKeepable(const EveChip& chip, uint32_t screenLine, uint32_t logicalLine
 {
     if constexpr (!kLinePlanUsable)
         return false;
-    return chip.lineKeepEnabled && chip.linePlanEnabled && screenLine < kMaxLines &&
+    return LinesKept(chip) && chip.linePlanEnabled && screenLine < kMaxLines &&
            !TagLineAt(chip, logicalLine) && LineInputsUnchanged(chip, chip.lineKept[screenLine]);
 }
 
@@ -436,7 +438,7 @@ void DrawVisibleLine(EveChip& chip, uint32_t screenLine)
         return;
     LineRun run;
     PrepareRun(chip, run, logicalLine, screenLine == 0);
-    if (screenLine < kMaxLines && chip.lineKeepEnabled && !run.tagLive)
+    if (screenLine < kMaxLines && LinesKept(chip) && !run.tagLive)
         run.keepLine = static_cast<int32_t>(screenLine);
 #ifdef EVE_PROFILE
     const uint64_t lineStart = ProfileNow();
@@ -568,7 +570,7 @@ void DrawWorkerLine(EveChip& chip, LineScratch& scratch, uint32_t screenLine, ui
     std::memcpy(scratch.handles, plan.startHandles, sizeof(scratch.handles));
     LineRun run;
     PrepareRun(chip, run, logicalLine, screenLine == 0, false, &scratch);
-    if (chip.lineKeepEnabled && !run.tagLive)
+    if (LinesKept(chip) && !run.tagLive)
         run.keepLine = static_cast<int32_t>(screenLine);
     ExecuteLine<LineMode::Draw>(run);
     FinishRun(chip, run, screenLine, &overflow);
@@ -1227,7 +1229,7 @@ void ReplayPlan(LineRun& run, LinePlan& plan)
         return;
     }
     LineRepeat* repeat = run.repeat;
-    const bool keyed = repeat && !run.tagLive && run.chip->lineRepeatEnabled && LineKeys(run, plan, repeat->next);
+    const bool keyed = repeat && !run.tagLive && run.chip->lineRepeatEnabled && !run.chip->ramGAccess && LineKeys(run, plan, repeat->next);
     if (keyed && SameRepeatInputs(*repeat, run, plan) && repeat->keys == repeat->next)
     {
         std::memcpy(run.color, repeat->color.get(), static_cast<size_t>(run.width) * kChannels);
@@ -1475,7 +1477,8 @@ Flow ExecuteWord(LineRun& run, uint32_t word, uint32_t& target, uint32_t* stack,
     case kOpMacro:
     {
         // The word in REG_MACRO_0 / 1 executes as if it were in the list.
-        const uint32_t macro = RegGet(chip, Field(word, 0, 0) ? Reg::Macro1 : Reg::Macro0);
+        const uint32_t macro = run.macros != nullptr ? run.macros[Field(word, 0, 0)]
+                                                     : RegGet(chip, Field(word, 0, 0) ? Reg::Macro1 : Reg::Macro0);
         if ((macro >> kOpcodeShift) == kOpMacro)
             break; // a macro that calls itself does nothing
         return ExecuteWord<Mode>(run, macro, target, stack, depth, index);
@@ -1528,7 +1531,94 @@ void StatePass(EveChip& chip)
         chip.state.context = run.ctx;
 }
 
+// The opcode a stopping word ended the walk with, as an EVE_WALK_ reason.
+uint32_t WalkStopReason(uint32_t word)
+{
+    switch (word >> kOpcodeShift)
+    {
+    case kOpCall: return EVE_WALK_CALL_OVERFLOW;
+    case kOpReturn: return EVE_WALK_RETURN_AT_TOP;
+    default: return EVE_WALK_DISPLAY;
+    }
+}
+
 } // namespace
+
+// EveWalkDisplayList(Words): the StateOnly walk of one line over a copy of the handles, a step per word.
+static_assert(sizeof(EveDlStep::transform) / sizeof(int32_t) == kTransformCoefficients, "EveDlStep holds the context's transform");
+// The list as words: words[0..count) stand for RAM_DL, the rest of it reads as 0 (DISPLAY)
+uint32_t WalkDisplayListWords(const EveChip& chip, const uint32_t* words, size_t count, uint32_t macro0,
+                              uint32_t macro1, EveDlStepCallback onStep, void* user)
+{
+    const size_t given = words != nullptr ? std::min<size_t>(count, kDlWords) : 0;
+    const uint32_t macros[kMacroRegisters] = {macro0, macro1};
+    const EveChip& drawn = DrawingChip(chip);
+    BitmapHandle handles[kHandleCount];
+    std::memcpy(handles, drawn.state.handles, sizeof(handles));
+    LineRun run{};
+    run.chip = const_cast<EveChip*>(&chip); // StateOnly only reads it (REG_MACRO); the handles are the copy
+    run.handles = handles;
+    run.macros = macros;
+    run.primitive = kPrimNone;
+    if constexpr (kContextReset == ContextReset::Never)
+        run.ctx = drawn.state.context;
+    else
+        ContextDefaults(run.ctx);
+    uint32_t stack[kCallStackDepth] = {};
+    uint32_t depth = 0;
+    uint32_t pc = 0;
+    for (uint32_t executed = 0;; ++executed)
+    {
+        if (executed == kMaxCommandsPerLine)
+            return EVE_WALK_COMMAND_LIMIT;
+        if (pc >= kDlWords)
+            return EVE_WALK_END_OF_LIST;
+        const uint32_t word = pc < given ? words[pc] : 0;
+        uint32_t target = pc + 1;
+        const Flow flow = ExecuteWord<LineMode::StateOnly>(run, word, target, stack, depth, pc);
+        EveDlStep step{};
+        step.index = pc;
+        step.fromMacro = (word >> kOpcodeShift) == kOpMacro;
+        step.word = step.fromMacro ? macros[Field(word, 0, 0)] : word;
+        const uint32_t kind = step.word >> kVertexKindShift;
+        step.vertex = kind == kVertex2f || kind == kVertex2ii;
+        step.depth = static_cast<uint8_t>(depth);
+        step.primitive = run.primitive;
+        step.handle = step.vertex ? run.previous.handle : run.ctx.handle;
+        step.cell = step.vertex ? run.previous.cell : run.ctx.cell;
+        step.vertexX = step.vertex ? run.previous.x : 0;
+        step.vertexY = step.vertex ? run.previous.y : 0;
+        step.vertexFormat = run.ctx.vertexFormat;
+        step.translateX = run.ctx.translateX;
+        step.translateY = run.ctx.translateY;
+        for (uint32_t i = 0; i < kTransformCoefficients; ++i)
+            step.transform[i] = run.ctx.transform[i];
+        const BitmapHandle& h = handles[step.handle];
+        step.format = h.format;
+        step.source = h.source;
+        step.stride = HandleStride(h);
+        step.layoutHeight = HandleLayoutHeight(h);
+        step.width = HandleWidth(h);
+        step.height = HandleHeight(h);
+        const bool stopAsked = onStep != nullptr && onStep(user, &step) != 0;
+        if (flow == Flow::Stop)
+            return WalkStopReason(step.word);
+        if (stopAsked)
+            return EVE_WALK_STOPPED;
+        pc = flow == Flow::Jump ? target : pc + 1;
+    }
+}
+
+// The shown or the pending list in RAM_DL, with the chip's REG_MACRO_0 / 1
+uint32_t WalkDisplayList(const EveChip& chip, bool active, EveDlStepCallback onStep, void* user)
+{
+    const uint8_t* list = active ? ActiveDl(chip) : chip.regions[RegionDl0 + (chip.state.scan.activeDl ^ 1)].base;
+    uint32_t words[kDlWords];
+    for (uint32_t i = 0; i < kDlWords; ++i)
+        words[i] = LoadLe32(list + kDlWordBytes * i);
+    return WalkDisplayListWords(chip, words, kDlWords, RegGet(chip, Reg::Macro0), RegGet(chip, Reg::Macro1), onStep,
+                                user);
+}
 
 // A snapshot line (REG_RENDERMODE 1, REG_SNAPSHOT): logical line `line` of the active list
 // drawn apart from the scan, in the probe buffers. R, G, B, A bytes per pixel.
@@ -2018,6 +2108,8 @@ void FoldFrameMetrics(EveChip& chip)
     if (lines < kMetricsLines)
         std::memset(&m.lineClocks[lines], 0, (kMetricsLines - lines) * sizeof(m.lineClocks[0]));
     m.valid = valid ? 1 : 0;
+    if (chip.ramGAccess)
+        FoldRamGReads(chip, valid);
     PublishHostDrawStats(chip, lines, valid);
 }
 

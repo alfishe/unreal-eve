@@ -75,7 +75,10 @@ uint64_t EveTotalClocks(const EveChip* chip);   /* since creation; not REG_CLOCK
 /* How long coprocessor work takes. INSTANT (the default): every command completes as soon
    as it is in the ring. FIRMWARE: each step takes the system clocks the FT81x firmware
    spends on it (one firmware instruction per clock), and REG_CMD_READ, REG_CMDB_SPACE and
-   INT_CMDEMPTY move when it is done. Host configuration, not saved with the state. */
+   INT_CMDEMPTY move when it is done. In both, a memory command longer than the whole address space (a garbage
+   size: CMD_MEMSET, MEMZERO, MEMCPY, APPEND, MEMCRC up to 4 GB) runs at the firmware's clocks per byte, in pieces,
+   until it ends or REG_CPURESET stops it, as on the chip (instant timing still moves REG_CMD_READ at its start).
+   Host configuration, not saved with the state. */
 typedef enum EveCoprocessorTiming
 {
     EVE_COPRO_TIMING_INSTANT = 0,
@@ -149,6 +152,47 @@ void EveSetOutput(EveChip* chip, uint32_t* framebuffer, uint32_t stridePixels,
 void EveSetOutputAfterLoad(EveChip* chip, uint32_t* framebuffer, uint32_t stridePixels,
                            uint32_t widthCapacity, uint32_t heightCapacity, int drawing);
 uint64_t EveCompletedFrames(const EveChip* chip); /* frames fully scanned out */
+
+/* Display list swaps as they happen, for a host that logs which list each scan shows. EVE_SWAP_REQUESTED:
+   REG_DLSWAP written with DLSWAP_LINE (1) or DLSWAP_FRAME (2) (a write of 0 or 3 asks for nothing); EVE_SWAP_APPLIED:
+   the pending list became the shown one, at the end of a line (DLSWAP_LINE), at the frame event (DLSWAP_FRAME) or at
+   once when no picture is being scanned (`unscanned`: the request then, or a timing change that stopped the scan).
+   A frame scanned with no swap tells nothing (EveCompletedFrames counts it).
+   Called on the thread that advances the chip (the SPI and EveAdvance calls), never on the renderer, in the order
+   the events happen; with no observer nothing is made. The callback may read the chip (EveGetDisplayList, EvePeek,
+   the registers) but must neither write it nor move its time. Host configuration, not saved with the state, kept
+   across EveReset; onSwap NULL turns it off. */
+#define EVE_SWAP_REQUESTED 0u
+#define EVE_SWAP_APPLIED 1u
+#define EVE_SWAP_FROM_HOST 0u        /* a host write of REG_DLSWAP */
+#define EVE_SWAP_FROM_COPROCESSOR 1u /* CMD_SWAP, or a command that swaps itself (CMD_LOGO, CMD_CALIBRATE, ...) */
+#define EVE_SWAP_FROM_STATE 2u       /* applied: a swap that was pending in a state loaded (EveLoadState) */
+typedef struct EveSwapEvent
+{
+    uint8_t kind;      /* EVE_SWAP_REQUESTED, EVE_SWAP_APPLIED */
+    uint8_t mode;      /* the request's: 1 = DLSWAP_LINE, 2 = DLSWAP_FRAME */
+    uint8_t source;    /* who wrote REG_DLSWAP: EVE_SWAP_FROM_* */
+    uint8_t changed;   /* applied: the shown list's words differ from the ones shown before */
+    uint8_t unscanned; /* applied at once, with no picture being scanned */
+    uint32_t line;     /* the scan line (applied by DLSWAP_LINE: the line at whose end) */
+    uint64_t clock;    /* EveTotalClocks at the event. CMD_SWAP's request with firmware timing
+                          (EveSetCoprocessorTiming): the clock of its write of REG_DLSWAP in firmware time, which is
+                          late in the command and may be ahead of EveTotalClocks at the call */
+    uint64_t frame;    /* REG_FRAMES at the event (64 bits; applied by DLSWAP_FRAME: before the frame's increment) */
+    uint64_t dlVersion; /* the shown list's version after the event: the same version, the same words */
+} EveSwapEvent;
+typedef void (*EveSwapCallback)(void* user, const EveSwapEvent* event);
+void EveSetSwapObserver(EveChip* chip, EveSwapCallback onSwap, void* user);
+
+/* RAM_G stores as they happen, for a host that looks for writes into what the display lists read: every byte the
+   host (SPI, EveWriteRamGWords) or the coprocessor stores into RAM_G, an equal value too, with EveTotalClocks at the
+   store. Called on the thread that advances the chip, in order; the callback may read the chip (EveWalkDisplayList,
+   EvePeek) but must neither write it nor move its time. A state load or EveMemoryRestored is not a store. Host
+   configuration, not saved with the state, kept across EveReset; onWrite NULL turns it off. */
+#define EVE_RAMG_WRITE_HOST 0u
+#define EVE_RAMG_WRITE_COPROCESSOR 1u
+typedef void (*EveRamGWriteCallback)(void* user, uint32_t address, uint8_t source, uint64_t clock);
+void EveSetRamGWriteObserver(EveChip* chip, EveRamGWriteCallback onWrite, void* user);
 
 /* Drawing on a thread of its own. On: the chip keeps all its timing, coprocessor and registers on the
    caller's thread and queues what it would draw, with a copy of the inputs of that moment; a renderer thread
@@ -302,6 +346,71 @@ typedef struct EvePixelSource
 uint8_t EvePeek(const EveChip* chip, uint32_t address); /* no clear-on-read */
 size_t EveGetDisplayList(const EveChip* chip, int active, uint32_t* words, size_t max);
 int EveDisassemble(uint32_t word, char* text, size_t size); /* length written */
+
+/* EveWalkDisplayList: one line's walk of a display list, word by word, with the state each word leaves; read-only.
+   `active` 1 walks the list being shown, 0 the pending one (the one EveGetDisplayList returns). The walk is the
+   drawing's own (CALL / RETURN / JUMP, MACRO, SAVE / RESTORE_CONTEXT, the per-line command limit), started as a line
+   starts: the graphics context reset, the bitmap handles as the drawing left them. A step per word executed, the
+   stopping word included; a MACRO step carries the REG_MACRO word it ran (fromMacro = 1) at the MACRO's index.
+   onStep returning non-zero stops the walk. Returns an EVE_WALK_ reason. Called with the chip paused or on the
+   thread that advances it (a swap observer may call it); with drawing on a renderer thread it first waits for it. */
+#define EVE_WALK_DISPLAY 0u        /* DISPLAY */
+#define EVE_WALK_END_OF_LIST 1u    /* ran off the end of RAM_DL */
+#define EVE_WALK_CALL_OVERFLOW 2u  /* CALL with the call stack full */
+#define EVE_WALK_RETURN_AT_TOP 3u  /* RETURN at depth 0 */
+#define EVE_WALK_COMMAND_LIMIT 4u  /* the per-line command limit */
+#define EVE_WALK_STOPPED 5u        /* onStep asked to stop */
+typedef struct EveDlStep
+{
+    uint32_t index;     /* RAM_DL word index */
+    uint32_t word;      /* the word executed (for MACRO: the REG_MACRO word, fromMacro = 1) */
+    uint8_t depth;      /* call depth after the word */
+    uint8_t fromMacro;
+    uint8_t primitive;  /* BEGIN in effect after the word, 0 none */
+    uint8_t vertex;     /* 1: a VERTEX2F / VERTEX2II */
+    uint8_t handle, cell;   /* a vertex: the ones it selects (VERTEX2II its own); else BITMAP_HANDLE / CELL */
+    uint8_t vertexFormat;
+    uint8_t format;         /* the handle's BITMAP_LAYOUT format */
+    int32_t vertexX, vertexY;       /* a vertex: its position in 1/16 pixel, format and translate applied; else 0 */
+    int32_t translateX, translateY; /* VERTEX_TRANSLATE_X / Y, 1/16 pixel */
+    int32_t transform[6];           /* BITMAP_TRANSFORM_A..F, signed: A, B, D, E 8.8, C, F 15.8 */
+    uint32_t source;                /* the handle's BITMAP_SOURCE */
+    uint32_t stride, layoutHeight;  /* BITMAP_LAYOUT(_H), 0 read as 4096 bytes / 2048 rows */
+    uint32_t width, height;         /* BITMAP_SIZE(_H), 0 read as 2048 */
+} EveDlStep;
+typedef int (*EveDlStepCallback)(void* user, const EveDlStep* step);
+uint32_t EveWalkDisplayList(const EveChip* chip, int active, EveDlStepCallback onStep, void* user);
+/* The same walk over a list the host kept (EveGetDisplayList words): words[0..count) stand for RAM_DL, the indexes
+   from count on read as 0 (DISPLAY), so trailing zero words may be left out; count above 2048 is cut to 2048. A MACRO
+   runs macro0 / macro1 (the REG_MACRO_0 / 1 kept with the words). The bitmap handles are the drawing's now, not
+   those of the frame the words were shown in (with drawing on a renderer thread the walk waits for it). */
+uint32_t EveWalkDisplayListWords(const EveChip* chip, const uint32_t* words, size_t count, uint32_t macro0,
+                                 uint32_t macro1, EveDlStepCallback onStep, void* user);
+
+/* RAM_G access per frame, in 256-byte blocks: what the drawing of the frame read (the bitmap texels its spans sample,
+   their palettes, a text layout's characters and its font), what the host wrote over SPI and what the coprocessor
+   wrote, between one frame event and the next. A block read and written in the same frame is a hazard: the write
+   may land before or after the scan reaches it. Off by default; on, every line is drawn (no kept or repeated lines)
+   and the drawing marks its reads, which costs time. Rows are exact for every transform, columns are the span's
+   texel range (a bounding box under a rotation); a REPEAT wraps them. Host configuration, not chip state.
+   EveGetRamGAccess fills the last completed frame (with drawing on a renderer thread it first waits for it) and
+   returns 1, or 0 when tracking is off or no frame completed since it was turned on. Bits: block k is bit (k % 8)
+   of byte k / 8. */
+#define EVE_RAMG_BLOCK_BYTES 256u
+#define EVE_RAMG_BLOCKS 4096u /* 1 MB of RAM_G */
+typedef struct EveRamGAccess
+{
+    uint64_t frame;          /* EveCompletedFrames when the frame ended */
+    uint8_t drawn;           /* 1: the frame was drawn and its reads are known; 0: read[] is empty */
+    uint8_t reserved[3];
+    uint32_t readBlocks, hostWriteBlocks, coproWriteBlocks; /* blocks set in each map */
+    uint32_t hostHazards, coproHazards;                     /* blocks both read and written, by each writer */
+    uint8_t read[EVE_RAMG_BLOCKS / 8];
+    uint8_t hostWrite[EVE_RAMG_BLOCKS / 8];
+    uint8_t coproWrite[EVE_RAMG_BLOCKS / 8];
+} EveRamGAccess;
+int EveSetRamGAccessTracking(EveChip* chip, int on); /* 0 ok, -1 out of memory */
+int EveGetRamGAccess(const EveChip* chip, EveRamGAccess* out);
 void EveGetCoprocessor(const EveChip* chip, EveCoproView* out);
 void EveGetLineCost(const EveChip* chip, uint32_t line, EveLineCost* out);
 /* The metrics of the last completed frame; lineClocks (may be NULL) receives the cost of up to
